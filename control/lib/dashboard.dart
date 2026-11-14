@@ -61,7 +61,7 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> {
   List<dynamic> boards = [];
   int browsers = 0;
-  String filter = 'planned', error = '';
+  String filter = 'all', error = '';
   bool loading = true, busy = false, online = false, refreshing = false;
   Map<String, dynamic>? pending;
   Timer? timer;
@@ -195,15 +195,19 @@ class _DashboardState extends State<Dashboard> {
     return 'planned';
   }
 
+  bool matchesFilter(dynamic game, String selected) => selected == 'all'
+      ? !['trash', 'archived'].contains(category(game))
+      : category(game) == selected;
+
   List<Map<String, dynamic>> get visibleGames {
     final entries = <Map<String, dynamic>>[
       for (final board in boards)
         for (final game in board['matches'])
-          if (category(game) == filter) {'board': board, 'game': game},
+          if (matchesFilter(game, filter)) {'board': board, 'game': game},
     ];
     entries.sort((a, b) {
       final first = a['game'], second = b['game'];
-      if (filter == 'planned') {
+      if (filter == 'planned' || filter == 'all') {
         final int? firstDate = first['scheduled_at'];
         final int? secondDate = second['scheduled_at'];
         if (firstDate == null && secondDate != null) return 1;
@@ -845,6 +849,7 @@ class _DashboardState extends State<Dashboard> {
           runSpacing: 8,
           children: [
             for (final key in [
+              'all',
               'planned',
               'running',
               'completed',
@@ -853,7 +858,7 @@ class _DashboardState extends State<Dashboard> {
             ])
               ChoiceChip(
                 label: Text(
-                  '${t('games.$key')} (${boards.expand((b) => b['matches'] as List).where((g) => category(g) == key).length})',
+                  '${t('games.$key')} (${boards.expand((b) => b['matches'] as List).where((g) => matchesFilter(g, key)).length})',
                 ),
                 selected: filter == key,
                 onSelected: (_) => setState(() => filter = key),
@@ -865,7 +870,7 @@ class _DashboardState extends State<Dashboard> {
         if (boards.isNotEmpty &&
             !boards
                 .expand((b) => b['matches'] as List)
-                .any((g) => category(g) == filter))
+                .any((g) => matchesFilter(g, filter)))
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: Text(t('games.filtered_empty')),
