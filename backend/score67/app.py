@@ -306,6 +306,8 @@ class CreateTournament(StrictModel):
 
 class TournamentUpdate(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
+    # Done with it: listed under "archived" (true) or back with the current ones (false).
+    archived: bool | None = None
     starts_at: int | None = Field(default=None, ge=0)
     break_minutes: int | None = Field(default=None, ge=0, le=60)
     order: list[str] | None = Field(default=None, max_length=120)   # match ids in the new order
@@ -1448,7 +1450,9 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 t = db.get(Tournament, b.slug)
                 boards.append({"slug": b.slug, "name": b.name, "active_match": b.active_match, "description": b.description, "stream_url": b.stream_url,
                                "tournament": {"name": t.name, "starts_at": round(t.starts_at * 1000), "sport": t.sport, "teams": len(t.teams),
-                                              "games": len(t.games)} if t else None,
+                                              "games": len(t.games), "archived": bool(t.settings.get("archived_at")),
+                                              "played": sum(1 for g in t.games if g.get("result") or (
+                                                  (m := db.get(Match, g["match_id"])) and m.state.get("phase") == "finished"))} if t else None,
                                "creator": b.creator, "created_at": round(b.created_at * 1000), "matches": games,
                                "owned": bool(account and b.owner_id == account.id)})
             device_id = device_of(db, request)
@@ -1461,13 +1465,16 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     "device": {"browsers": browsers}}
 
     @app.get("/api/active-games")
-    def active_games(request: Request, response: Response):
+    def active_games(request: Request, response: Response, all: bool = False):
         with lock, app.state.sessions() as db:
             adopt_legacy(db, request, response)
             games = []
-            for b in unfinished_device_boards(db, request)[:1]:
+            # One for the resume banner (one shortcut at a time); all=1 lists every open
+            # game, to explain a refused start on the tournament page.
+            for b in unfinished_device_boards(db, request)[:5 if all else 1]:
                 g = state(db, b)
-                games.append({"slug": b.slug, "home": g["home"]["name"], "away": g["away"]["name"]})
+                games.append({"slug": b.slug, "home": g["home"]["name"], "away": g["away"]["name"],
+                              "match_id": g["match_id"], "revision": g["revision"], "phase": g["phase"]})
             db.commit()
             return {"games": games}
 
@@ -1664,7 +1671,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         view = {"slug": b.slug, "name": t.name, "sport": t.sport, "starts_at": round(t.starts_at * 1000),
                 "settings": t.settings, "language": b.language, "admin": admin, "link": link,
                 "teams": [{k: team[k] for k in ("id", "name", "short", "color")} for team in t.teams],
-                "games": games, "table": rows, "private": b.private}
+                "games": games, "table": rows, "private": b.private,
+                "archived": bool(t.settings.get("archived_at"))}
         if admin:
             view["share"] = tournament.share_texts(t.name, b.language, rows, t.games, t.teams, lives, link, t.settings.get("tz", 60))
         return view
@@ -1782,6 +1790,12 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 t.starts_at = body.starts_at / 1000
             if body.break_minutes is not None:
                 t.settings = {**t.settings, "break_minutes": body.break_minutes}
+            if body.archived is not None:
+                if body.archived and any(
+                        (m := db.get(Match, g["match_id"])) and m.state.get("phase") in ("period_running", "break", "shootout")
+                        for g in t.games):
+                    raise HTTPException(409, "finish_first")
+                t.settings = {**t.settings, "archived_at": time.time() if body.archived else None}
             if body.order is not None:
                 by_id = {g["match_id"]: g for g in t.games}
                 if sorted(body.order) != sorted(by_id):

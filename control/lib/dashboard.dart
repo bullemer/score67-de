@@ -886,18 +886,40 @@ class _DashboardState extends State<Dashboard> {
             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 8),
-          for (final b in tournaments)
+          for (final b in tournaments.where(
+            (b) => b['tournament']['archived'] != true,
+          ))
             Card(
               child: ListTile(
                 leading: const Icon(Icons.emoji_events_outlined),
                 title: Text(b['tournament']['name']),
                 subtitle: Text(
                   '${t(b['tournament']['sport'])} · ${tournamentDay(b['tournament']['starts_at'])} · '
-                  '${b['tournament']['teams']} ${t('tournament.teams')} · ${b['tournament']['games']} ${t('tournament.games')}',
+                  '${b['tournament']['teams']} ${t('tournament.teams')} · ${b['tournament']['played'] ?? 0}/${b['tournament']['games']} ${t('tournament.played')}',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => widget.navigate('/s/${b['slug']}/tournament'),
               ),
+            ),
+          if (tournaments.any((b) => b['tournament']['archived'] == true))
+            ExpansionTile(
+              key: const ValueKey('archived-tournaments'),
+              tilePadding: EdgeInsets.zero,
+              title: Text(
+                '${t('tournament.archived_list')} (${tournaments.where((b) => b['tournament']['archived'] == true).length})',
+              ),
+              children: [
+                for (final b in tournaments.where(
+                  (b) => b['tournament']['archived'] == true,
+                ))
+                  ListTile(
+                    leading: const Icon(Icons.archive_outlined),
+                    title: Text(b['tournament']['name']),
+                    subtitle: Text(tournamentDay(b['tournament']['starts_at'])),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => widget.navigate('/s/${b['slug']}/tournament'),
+                  ),
+              ],
             ),
           const SizedBox(height: 18),
         ],

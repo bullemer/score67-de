@@ -284,6 +284,106 @@ void main() {
     expect(sent!['periods'], 2);
     expect(find.text('error.active_scoreboard_exists'), findsOneWidget);
   });
+
+  testWidgets('a refused start names the open game; trash it and start', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    final calls = <String>[];
+    String? went;
+    var blocked = true;
+    final data = sample(firstResult: [1, 0]);
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (p) => went = p,
+          openLink: (_) {},
+          pin: '123456',
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async {
+            calls.add('$method $path ${body?['action'] ?? ''}');
+            if (path == '/api/active-games?all=1') {
+              return {
+                'games': [
+                  {
+                    'slug': 'old',
+                    'home': 'Home',
+                    'away': 'Guest',
+                    'match_id': 'x1',
+                    'revision': 0,
+                    'phase': 'pre_game',
+                  },
+                ],
+              };
+            }
+            if (path == '/api/s/old/matches/x1/commands') {
+              blocked = false;
+              return {};
+            }
+            if (path.endsWith('/m2/commands') && blocked) {
+              throw _Refused('active_scoreboard_exists');
+            }
+            return data;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tournament-now')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tournament-blockers')), findsOneWidget);
+    expect(
+      find.text('Home – Guest · tournament.blocked.not_started'),
+      findsOneWidget,
+    );
+    expect(went, isNull);
+    await tester.tap(find.byKey(const ValueKey('trash-old')));
+    await tester.pumpAndSettle();
+    expect(calls, contains('POST /api/s/old/matches/x1/commands trash'));
+    expect(calls.last, 'POST /api/s/abc/matches/m2/commands activate');
+    expect(went, '/s/abc/control');
+    // The PIN for other devices is in the share tab.
+    await tester.tap(find.text('tournament.share'));
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.devices.pin 123 456'), findsOneWidget);
+  });
+
+  testWidgets('all played: standings and archive at hand', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    final calls = <String>[];
+    final data = sample(firstResult: [1, 0]);
+    (data['games'] as List)[1]['result'] = [2, 2];
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (_) {},
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async {
+            calls.add('$method $path $body');
+            return method == 'PUT' ? {...data, 'archived': true} : data;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.all_done'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('done-table')));
+    await tester.pumpAndSettle();
+    expect(find.text('TSV Grün'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('done-archive')));
+    await tester.pumpAndSettle();
+    expect(calls.last, 'PUT /api/s/abc/tournament {archived: true}');
+    expect(find.byKey(const ValueKey('done-archive')), findsNothing);
+  });
 }
 
 class _Refused implements Exception {

@@ -131,6 +131,10 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   bool busy = false;
   List<Map<String, dynamic>> saved = [];
 
+  /// This browser's (or account's) current tournaments, shown on top so an
+  /// existing one is found here, not created a second time.
+  List<Map<String, dynamic>> mine = [];
+
   /// The tournament's teams: {saved_team_id?, name, color}.
   final teams = <Map<String, dynamic>>[];
   String t(String key) => widget.t(key);
@@ -145,6 +149,19 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
     name.text =
         '${t('tournament.default_name')} ${_two(now.day)}.${_two(now.month)}.';
     loadSaved();
+    loadMine();
+  }
+
+  Future<void> loadMine() async {
+    try {
+      final result = await widget.api('/api/dashboard', 'GET', null);
+      final list = [
+        for (final b in result['boards'] as List)
+          if (b['tournament'] != null && b['tournament']['archived'] != true)
+            {'slug': b['slug'], ...Map<String, dynamic>.from(b['tournament'])},
+      ];
+      if (mounted) setState(() => mine = list);
+    } catch (_) {}
   }
 
   @override
@@ -297,6 +314,27 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (mine.isNotEmpty) ...[
+        Text(
+          t('tournament.list'),
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        for (final m in mine)
+          Card(
+            child: ListTile(
+              key: ValueKey('mine-${m['slug']}'),
+              leading: const Icon(Icons.emoji_events_outlined),
+              title: Text(m['name']),
+              subtitle: Text(
+                '${dayOf(DateTime.fromMillisecondsSinceEpoch(m['starts_at']))} · ${m['teams']} ${t('tournament.teams')} · ${m['played'] ?? 0}/${m['games']} ${t('tournament.played')}',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => widget.navigate('/s/${m['slug']}/tournament'),
+            ),
+          ),
+        const SizedBox(height: 24),
+      ],
       Text(
         t('tournament.new'),
         style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
@@ -523,6 +561,9 @@ class TournamentPage extends StatefulWidget {
   final void Function(String) navigate;
   final void Function(String url) openLink;
   final Duration refreshEvery;
+
+  /// The PIN kept by the browser that created the tournament (null elsewhere).
+  final String? pin;
   const TournamentPage({
     super.key,
     required this.slug,
@@ -531,12 +572,17 @@ class TournamentPage extends StatefulWidget {
     required this.navigate,
     required this.openLink,
     this.refreshEvery = const Duration(seconds: 5),
+    this.pin,
   });
   @override
   State<TournamentPage> createState() => _TournamentPageState();
 }
 
 class _TournamentPageState extends State<TournamentPage> {
+  /// Other open games of this browser that keep a tournament game from
+  /// starting (one unfinished scoreboard per browser), and the game to start.
+  List<Map<String, dynamic>> blockers = [];
+  Map? pendingStart;
   Map<String, dynamic>? data;
   String tab = 'schedule', error = '', note = '';
   String? open; // match id of the game whose actions are shown
@@ -637,14 +683,116 @@ class _TournamentPageState extends State<TournamentPage> {
       widget.navigate('/s/${widget.slug}/control');
     } catch (e) {
       if (mounted) {
+        final code = apiCode(e);
         setState(() {
           busy = false;
-          error = apiCode(e);
+          error = code;
         });
+        if (code == 'active_scoreboard_exists') await findBlockers(g);
         await load();
       }
     }
   }
+
+  Future<void> findBlockers(Map g) async {
+    try {
+      final result = await widget.api('/api/active-games?all=1', 'GET', null);
+      final open = [
+        for (final game in result['games'] as List)
+          if (game['slug'] != widget.slug) Map<String, dynamic>.from(game),
+      ];
+      if (mounted) {
+        setState(() {
+          blockers = open;
+          pendingStart = g;
+          if (open.isNotEmpty) error = '';
+        });
+      }
+    } catch (_) {}
+  }
+
+  /// The blocking game was never started: away with it, then start ours.
+  Future<void> trashBlocker(Map b) async {
+    setState(() => busy = true);
+    try {
+      await widget.api(
+        '/api/s/${b['slug']}/matches/${b['match_id']}/commands',
+        'POST',
+        {
+          'command_id': const Uuid().v4(),
+          'expected_revision': b['revision'],
+          'action': 'trash',
+          'data': {},
+        },
+      );
+      final next = pendingStart;
+      setState(() {
+        busy = false;
+        blockers = blockers.where((x) => x['slug'] != b['slug']).toList();
+      });
+      await load();
+      Map? fresh;
+      for (final x in games) {
+        if (x['match_id'] == next?['match_id']) fresh = x as Map;
+      }
+      if (blockers.isEmpty && fresh != null) await startGame(fresh);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = apiCode(e);
+        });
+      }
+    }
+  }
+
+  Widget blockerCard() => Card(
+    key: const ValueKey('tournament-blockers'),
+    color: const Color(0xff3a2a16),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t('tournament.blocked'),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          for (final b in blockers) ...[
+            Text(
+              '${b['home']} – ${b['away']} · ${t(b['phase'] == 'pre_game' ? 'tournament.blocked.not_started' : 'tournament.blocked.running')}',
+              style: const TextStyle(fontSize: 16),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (b['phase'] == 'pre_game')
+                  FilledButton.icon(
+                    key: ValueKey('trash-${b['slug']}'),
+                    onPressed: busy ? null : () => trashBlocker(b),
+                    icon: const Icon(Icons.delete_outline),
+                    label: Text(t('tournament.blocked.trash_start')),
+                  ),
+                OutlinedButton.icon(
+                  onPressed: () => widget.navigate('/s/${b['slug']}/control'),
+                  icon: const Icon(Icons.open_in_new),
+                  label: Text(t('tournament.blocked.open')),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          Text(
+            t('tournament.blocked.note'),
+            style: const TextStyle(color: Color(0xffb5c2d4), fontSize: 13),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Future<void> reorder(int from, int to) async {
     final order = [for (final g in games) g['match_id'] as String];
@@ -714,12 +862,44 @@ class _TournamentPageState extends State<TournamentPage> {
         ? live.first
         : (upcoming.isNotEmpty ? upcoming.first : null);
     if (g == null) {
+      // All played: the next steps are the standings and putting it away.
+      final admin = data!['admin'] == true,
+          archived = data!['archived'] == true;
       return Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: Text(
-            t('tournament.all_done'),
-            style: const TextStyle(fontSize: 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                t('tournament.all_done'),
+                style: const TextStyle(fontSize: 18),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    key: const ValueKey('done-table'),
+                    onPressed: () => setState(() => tab = 'table'),
+                    icon: const Icon(Icons.leaderboard),
+                    label: Text(t('tournament.table')),
+                  ),
+                  if (admin && !archived)
+                    OutlinedButton.icon(
+                      key: const ValueKey('done-archive'),
+                      onPressed: busy
+                          ? null
+                          : () => send(base, 'PUT', {
+                              'archived': true,
+                            }, done: t('tournament.archived_note')),
+                      icon: const Icon(Icons.archive_outlined),
+                      label: Text(t('tournament.archive')),
+                    ),
+                ],
+              ),
+            ],
           ),
         ),
       );
@@ -1150,6 +1330,52 @@ class _TournamentPageState extends State<TournamentPage> {
             ),
           ],
         ),
+        const SizedBox(height: 24),
+        // The tournament is stored on the server; controlling it is tied to
+        // this browser. The PIN (or an e-mail sign-in) brings it to others.
+        Text(
+          t('tournament.devices.title'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        if (widget.pin != null && widget.pin!.isNotEmpty)
+          Text(
+            '${t('tournament.devices.pin')} ${widget.pin!.substring(0, 3)} ${widget.pin!.substring(3)}',
+            key: const ValueKey('tournament-pin'),
+            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+          ),
+        Text(
+          t('tournament.devices.note'),
+          style: const TextStyle(color: Color(0xffb5c2d4)),
+        ),
+        const SizedBox(height: 24),
+        OutlinedButton.icon(
+          key: const ValueKey('tournament-archive'),
+          onPressed: busy
+              ? null
+              : () => send(
+                  base,
+                  'PUT',
+                  {'archived': data!['archived'] != true},
+                  done: t(
+                    data!['archived'] == true
+                        ? 'tournament.restored'
+                        : 'tournament.archived_note',
+                  ),
+                ),
+          icon: Icon(
+            data!['archived'] == true
+                ? Icons.unarchive_outlined
+                : Icons.archive_outlined,
+          ),
+          label: Text(
+            t(
+              data!['archived'] == true
+                  ? 'tournament.restore'
+                  : 'tournament.archive',
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -1167,6 +1393,7 @@ class _TournamentPageState extends State<TournamentPage> {
     final admin = data!['admin'] == true;
     final start = DateTime.fromMillisecondsSinceEpoch(data!['starts_at']);
     final played = games.where((g) => g['result'] != null).length;
+    final archived = data!['archived'] == true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1176,7 +1403,7 @@ class _TournamentPageState extends State<TournamentPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '${t(data!['sport'])} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}',
+          '${t(data!['sport'])} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}${archived ? ' · ${t('tournament.archived')}' : ''}',
           style: const TextStyle(color: Color(0xffb5c2d4)),
         ),
         const SizedBox(height: 12),
@@ -1190,14 +1417,16 @@ class _TournamentPageState extends State<TournamentPage> {
                   Text(t('tournament.viewer_note')),
                   const SizedBox(height: 8),
                   OutlinedButton(
-                    onPressed: () =>
-                        widget.navigate('/s/${widget.slug}/control'),
+                    onPressed: () => widget.navigate(
+                      '/s/${widget.slug}/control?then=tournament',
+                    ),
                     child: Text(t('tournament.take_over')),
                   ),
                 ],
               ),
             ),
           ),
+        if (blockers.isNotEmpty) blockerCard(),
         nowCard(),
         const SizedBox(height: 12),
         SegmentedButton<String>(
