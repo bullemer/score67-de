@@ -17,6 +17,7 @@
 #include "galaga.h"
 #include "render.h"
 #include "tables.h"
+#include "logos_big.h"
 
 uint8_t rgbPins[] = {PIN_R1, PIN_G1, PIN_B1, PIN_R2, PIN_G2, PIN_B2};
 uint8_t addrPins[] = {PIN_A, PIN_B, PIN_C, PIN_D, PIN_E};
@@ -257,8 +258,31 @@ void codeScreen() {
   renderFeed(canvas, pairing, 0);
 }
 
+// 2x2 board of 64x64 panels: club logos at the board's own 120x120 instead of
+// the 60x60 bitmap doubled (its thin anti-aliased lines vanish at depth 2).
+bool drawBigLogo(bool bram) {
+  if (canvas.scale != 2) return false;
+  const uint8_t *bits = bram ? BRAMFELDER_BIG : POLONIA_BIG;
+  const uint32_t rgb = bram ? BRAMFELDER_BIG_COLOR : POLONIA_BIG_COLOR;
+  const int b = canvas.brightness;
+  const uint16_t color = panel->color565((rgb >> 16) * b / 100, ((rgb >> 8) & 255) * b / 100, (rgb & 255) * b / 100);
+  const int offset = (128 - LOGO_BIG) / 2, rowBytes = LOGO_BIG / 8;
+  for (int y = 0; y < LOGO_BIG; y++)
+    for (int x = 0; x < LOGO_BIG; x++)
+      if (bits[y * rowBytes + x / 8] & (0x80 >> (x % 8))) panel->drawPixel(offset + x, offset + y, color);
+  return true;
+}
+
+// A logo message from the app's LED tab, while it lasts.
+bool bigLogoMessage(long sinceMs) {
+  if (!feed.valid || strcmp(feed.mode, "game") || !feed.msg.present || sinceMs >= feed.msg.ms) return false;
+  const bool bram = !strcmp(feed.msg.kind, "bram");
+  if (!bram && strcmp(feed.msg.kind, "polonia")) return false;
+  return drawBigLogo(bram);
+}
+
 void logoScreen() {
-  renderPolonia(canvas);
+  if (!drawBigLogo(false)) renderPolonia(canvas);
 }
 
 void buttons(uint32_t now) {
@@ -473,7 +497,7 @@ void loop() {
       centred(st.state == NetState::ONLINE ? "SCORE67 ONLINE" : "SCORE67 OFFLINE", panelHeight > 32 ? 42 : 22, COLOR_DIM);
     }
   }
-  else renderFeed(canvas, feed, now - received);
+  else if (!bigLogoMessage(now - received)) renderFeed(canvas, feed, now - received);
   // Red dot top right while the server connection is down (the last state stays).
   if (feed.valid && st.state != NetState::ONLINE) canvas.set(panelWidth - 1, 0, COLOR_RED);
   present();
