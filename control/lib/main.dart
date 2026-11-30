@@ -3231,6 +3231,9 @@ class _Score67State extends State<Score67> {
         return t('console.yellow_red_short');
       case 'game_end' when e['retired'] == true:
         return '${t('game_end')} · ${t('tennis.retired')}';
+      // A record of what happened, not the button's "Spiel beenden".
+      case 'game_end':
+        return t('flow.final');
       case 'score_correction' when !basketball:
         return t('score_correction');
       case 'foul':
