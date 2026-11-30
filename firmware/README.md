@@ -107,3 +107,25 @@ The idle screen alternates the welcome message with the pairing code every ten
 seconds. Web Bluetooth
 requires HTTPS (or localhost) and a supported browser/device. BLE operation and
 performance alongside Wi-Fi still need testing on the physical panel.
+
+## 2 × 2 board of four panels (verified 2026-11-30)
+
+Four panels in one chain (controller → panel → OUT → IN → …) hung as a
+square. Serial commands (115200, USB):
+
+- `panel2x2-64` four 64 × 64 panels → 128 × 128 board; every screen is the
+  64 × 64 design at double size. `panel2x2` four 64 × 32 panels → 128 × 64.
+  Also in the setup hotspot page under LED panel.
+- `tiles TL,TR,BR*,BL*` where each chained panel hangs, in chain order;
+  `*` = mounted upside down. The default `TL,TR,BL,BR` assumes all upright.
+  The zig-zag hang (top row left → right, bottom row back right → left, bottom
+  panels turned 180°) is `TL,TR,BR*,BL*`. `t9` shows each panel's chain number
+  with a white square in its top-left corner; `t8` the grid (red pixel top
+  left, blue bottom right when the mapping is right).
+- `depth 1..6` colour bit planes (restart). 4 × 64 × 64 refreshed at 77 Hz with
+  depth 4 (flicker), 152 Hz with 3, 203 Hz with 2 (no flicker) → default 2.
+  `fps` prints the refresh rate.
+- `power <mA>` current limit per panel (default 1500, `power 0` = off): the
+  frame is dimmed evenly when one panel's estimated current (4 A full white
+  for 64 × 64) would exceed it. Meant for small supplies, e.g. 4 A shared by
+  two panels.

@@ -2,7 +2,8 @@
 // the scoreboard (render.cpp). Buttons: DOWN short = show the connection
 // code for 10 s during a game; UP held 5 s = Wi-Fi setup hotspot; UP + DOWN
 // held 10 s = factory reset (new display, new code).
-// Serial (115200): ? status, c code, w portal, r factory reset, panel32/panel64/panel128, t1..t8 (t0 off).
+// Serial (115200): ? status, c code, w portal, r factory reset, panel32/panel64/panel128/panel2x2 (4 x 64x32)/panel2x2-64 (4 x 64x64),
+// tiles TL,TR,BL,BR (2x2 chain order, * = upside down), power <mA per panel> (2x2 only, 0 = off), depth <1..6>, fps, t1..t9 (t0 off; t9 = chain order).
 #include <Arduino.h>
 #include <Adafruit_Protomatter.h>
 #include <Preferences.h>
@@ -22,14 +23,112 @@ uint8_t addrPins[] = {PIN_A, PIN_B, PIN_C, PIN_D, PIN_E};
 int panelWidth = PANEL_W, panelHeight = PANEL_H;
 Adafruit_Protomatter *panel = nullptr;
 
+// Four panels (64x32 or 64x64) chained OUT -> IN and hung as a 2x2 square. The
+// driver sees one 256-wide chain; everything else draws on a 128x64 or 128x128 screen. The tile spec
+// names where each chained panel hangs, in chain order: TL, TR, BL, BR, with
+// "*" for a panel mounted upside down, e.g. "TL,TR,BL,BR" or "TL,TR,BR*,BL*".
+constexpr const char *DEFAULT_TILES = "TL,TR,BL,BR";
+struct QuadMatrix : Adafruit_Protomatter {
+  int8_t chainAt[2][2] = {{0, 1}, {2, 3}};
+  bool flipAt[2][2] = {};
+  bool raw = false;
+  const int tileH;
+  // Colour depth (bit planes): fewer planes = faster refresh. A 256x64 chain
+  // refreshes at 77 Hz with 4 planes (visible flicker), 152 Hz with 3 and
+  // 203 Hz with 2 (no flicker, verified 2026-11-30 on 4 x 64x64).
+  explicit QuadMatrix(int tileHeight, int depth)
+      : Adafruit_Protomatter(256, depth, 1, rgbPins, tileHeight == 64 ? 5 : 4, addrPins, PIN_CLK, PIN_LAT, PIN_OE, true),
+        tileH(tileHeight) { logical(); }
+  void logical() { raw = false; _width = 128; _height = 2 * tileH; }
+  void physical() { raw = true; _width = 256; _height = tileH; }
+  // Returns false (and keeps the old mapping) unless all four tiles appear once.
+  bool parse(const char *spec) {
+    int8_t at[2][2] = {{-1, -1}, {-1, -1}};
+    bool flip[2][2] = {};
+    int index = 0;
+    for (const char *p = spec; *p && index < 4;) {
+      while (*p == ' ' || *p == ',') p++;
+      if (!p[0] || !p[1]) return false;
+      int ty = p[0] == 'T' ? 0 : p[0] == 'B' ? 1 : -1, tx = p[1] == 'L' ? 0 : p[1] == 'R' ? 1 : -1;
+      if (ty < 0 || tx < 0 || at[ty][tx] >= 0) return false;
+      at[ty][tx] = index++;
+      p += 2;
+      if (*p == '*') { flip[ty][tx] = true; p++; }
+      while (*p == ' ') p++;
+      if (*p && *p != ',') return false;
+    }
+    if (index != 4) return false;
+    memcpy(chainAt, at, sizeof at);
+    memcpy(flipAt, flip, sizeof flip);
+    return true;
+  }
+  void drawPixel(int16_t x, int16_t y, uint16_t color) override {
+    if (raw) { Adafruit_Protomatter::drawPixel(x, y, color); return; }
+    if (x < 0 || y < 0 || x >= 128 || y >= 2 * tileH) return;
+    int tx = x >> 6, ty = y / tileH, lx = x & 63, ly = y % tileH;
+    if (flipAt[ty][tx]) { lx = 63 - lx; ly = tileH - 1 - ly; }
+    getBuffer()[ly * 256 + chainAt[ty][tx] * 64 + lx] = color;
+  }
+  // Power limit: a 64x64 panel draws about 4 A at full white, but small
+  // supplies share 4 A between two panels. Before each frame goes out the
+  // current of every panel is estimated and, if one is over its budget, the
+  // whole frame is dimmed evenly. 0 = no limit.
+  int limitMilliAmps = 1500;
+  void limitPower() {
+    if (limitMilliAmps <= 0) return;
+    const int pixels = 64 * tileH;
+    // Estimated full white = 4000 mA for a 64x64 panel (2000 for 64x32), split over 3 channels.
+    const float perUnit = (tileH == 64 ? 4000.0f : 2000.0f) / (pixels * 3.0f);
+    uint16_t *buf = getBuffer();
+    float worst = 0;
+    for (int panelIndex = 0; panelIndex < 4; panelIndex++) {
+      float sum = 0;
+      for (int y = 0; y < tileH; y++) {
+        const uint16_t *row = buf + y * 256 + panelIndex * 64;
+        for (int x = 0; x < 64; x++) {
+          uint16_t c = row[x];
+          sum += (c >> 11) / 31.0f + ((c >> 5) & 63) / 63.0f + (c & 31) / 31.0f;
+        }
+      }
+      if (sum * perUnit > worst) worst = sum * perUnit;
+    }
+    if (worst <= limitMilliAmps) return;
+    const uint32_t scale = (uint32_t)(256.0f * limitMilliAmps / worst);
+    for (int i = 0; i < 256 * tileH; i++) {
+      uint16_t c = buf[i];
+      if (!c) continue;
+      buf[i] = ((((c >> 11) * scale) >> 8) << 11) | (((((c >> 5) & 63) * scale) >> 8) << 5) | (((c & 31) * scale) >> 8);
+    }
+  }
+  void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t color) override {
+    if (raw) { Adafruit_Protomatter::drawFastHLine(x, y, w, color); return; }
+    for (int i = 0; i < w; i++) drawPixel(x + i, y, color);
+  }
+  void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color) override {
+    if (raw) { Adafruit_Protomatter::drawFastVLine(x, y, h, color); return; }
+    for (int i = 0; i < h; i++) drawPixel(x, y + i, color);
+  }
+};
+QuadMatrix *quad = nullptr;
+
+// Every frame goes out through here so the 2x2 power limit always applies.
+void present() {
+  if (quad) quad->limitPower();
+  panel->show();
+}
+
 // Draws into the Protomatter canvas; the feed's brightness scales every colour.
+// scale 2 = a 2x2 board of 64x64 panels: every screen is designed for 64x64
+// (panelWidth/panelHeight) and drawn at double size on the 128x128 pixels.
 struct PanelCanvas : Canvas {
   int brightness = 60;
+  int scale = 1;
   int width() const override { return panelWidth; }
   int height() const override { return panelHeight; }
   void set(int x, int y, uint32_t rgb) override {
     uint8_t r = (rgb >> 16) * brightness / 100, g = ((rgb >> 8) & 255) * brightness / 100, b = (rgb & 255) * brightness / 100;
-    panel->drawPixel(x, y, panel->color565(r, g, b));
+    if (scale == 1) { panel->drawPixel(x, y, panel->color565(r, g, b)); return; }
+    panel->fillRect(x * scale, y * scale, scale, scale, panel->color565(r, g, b));
   }
 } canvas;
 
@@ -72,24 +171,40 @@ void drawTest(uint32_t now) {
   if (testPattern <= 5) { panel->fillScreen(solid[testPattern - 1]); return; }
   if (testPattern == 6) {   // checkerboard, swaps every second
     int phase = (now / 1000) & 1;
-    for (int y = 0; y < panelHeight; y++)
-      for (int x = 0; x < panelWidth; x++) panel->drawPixel(x, y, ((x + y + phase) & 1) ? 0xffff : 0);
+    for (int y = 0; y < panel->height(); y++)
+      for (int x = 0; x < panel->width(); x++) panel->drawPixel(x, y, ((x + y + phase) & 1) ? 0xffff : 0);
     return;
   }
   if (testPattern == 7) {   // one white pixel walking row by row, position on serial
     static int i = -1;
     static uint32_t last = 0;
-    if (now - last >= 150) { i = (i + 1) % (panelWidth * panelHeight); last = now; Serial.printf("[test] x %d y %d\n", i % panelWidth, i / panelWidth); }
-    panel->drawPixel(i % panelWidth, i / panelWidth, 0xffff);
+    if (now - last >= 150) { i = (i + 1) % (panel->width() * panel->height()); last = now; Serial.printf("[test] x %d y %d\n", i % panel->width(), i / panel->width()); }
+    panel->drawPixel(i % panel->width(), i / panel->width(), 0xffff);
+    return;
+  }
+  if (testPattern == 9) {   // t9: chain order — each chained panel shows its number, white square top left
+    static const uint16_t colors[] = {0xf800, 0x07e0, 0x001f, 0xffe0};
+    if (quad) quad->physical();
+    int chained = quad ? 4 : 1;
+    for (int i = 0; i < chained; i++) {
+      const int h = quad ? quad->tileH : panel->height();
+      panel->drawRect(i * 64, 0, 64, h, colors[i]);
+      panel->fillRect(i * 64 + 2, 2, 6, 6, 0xffff);
+      panel->setTextSize(3);
+      panel->setTextColor(colors[i]);
+      panel->setCursor(i * 64 + 24, h / 2 - 11);
+      panel->print(i + 1);
+    }
+    if (quad) quad->logical();
     return;
   }
   // t8: grid lines every 8 pixels, labelled corners
-  for (int x = 0; x < panelWidth; x += 8) panel->drawFastVLine(x, 0, panelHeight, 0x07e0);
-  for (int y = 0; y < panelHeight; y += 8) panel->drawFastHLine(0, y, panelWidth, 0x07e0);
-  panel->drawFastVLine(panelWidth - 1, 0, panelHeight, 0x07e0);
-  panel->drawFastHLine(0, panelHeight - 1, panelWidth, 0x07e0);
+  for (int x = 0; x < panel->width(); x += 8) panel->drawFastVLine(x, 0, panel->height(), 0x07e0);
+  for (int y = 0; y < panel->height(); y += 8) panel->drawFastHLine(0, y, panel->width(), 0x07e0);
+  panel->drawFastVLine(panel->width() - 1, 0, panel->height(), 0x07e0);
+  panel->drawFastHLine(0, panel->height() - 1, panel->width(), 0x07e0);
   panel->drawPixel(0, 0, 0xf800);
-  panel->drawPixel(panelWidth - 1, panelHeight - 1, 0x001f);
+  panel->drawPixel(panel->width() - 1, panel->height() - 1, 0x001f);
 }
 
 void onFeed(const Feed &f) {
@@ -184,15 +299,27 @@ void setup() {
     int savedWidth = displayPrefs.getInt("width", PANEL_W);
     if ((savedWidth == 64 && (savedHeight == 32 || savedHeight == 64)) || (savedWidth == 128 && savedHeight == 64)) panelWidth = savedWidth;
     if (savedHeight == 32 || savedHeight == 64) panelHeight = savedHeight;
+    if (displayPrefs.getBool("quad", false)) {
+      const int tileHeight = savedHeight == 128 ? 64 : 32;
+      panelWidth = 128; panelHeight = 2 * tileHeight;
+      int depth = displayPrefs.getInt("depth", tileHeight == 64 ? 2 : 4);
+      if (depth < 1 || depth > 6) depth = 3;
+      quad = new QuadMatrix(tileHeight, depth);
+      String tiles = displayPrefs.getString("tiles", DEFAULT_TILES);
+      if (!quad->parse(tiles.c_str())) quad->parse(DEFAULT_TILES);
+      quad->limitMilliAmps = displayPrefs.getInt("power_ma", 1500);
+      if (tileHeight == 64) { panelWidth = 64; panelHeight = 64; canvas.scale = 2; }
+    }
     displayPrefs.end();
   }
-  panel = new Adafruit_Protomatter(panelWidth, panelHeight == 64 ? 4 : 6, 1, rgbPins, panelHeight == 64 ? 5 : 4,
-                                    addrPins, PIN_CLK, PIN_LAT, PIN_OE, true);
+  if (quad) panel = quad;
+  else panel = new Adafruit_Protomatter(panelWidth, panelHeight == 64 ? 4 : 6, 1, rgbPins, panelHeight == 64 ? 5 : 4,
+                                        addrPins, PIN_CLK, PIN_LAT, PIN_OE, true);
   ProtomatterStatus status = panel->begin();
   // Past the bootloader's double-tap window; the panel shows the version meanwhile.
   centred("SCORE67", 9, COLOR_SCORE);
   centred("V" FW_VERSION, 18, COLOR_DIM);
-  panel->show();
+  present();
   for (int i = 0; i < 4; i++) { Serial.printf("score67 boot %d\n", i); delay(500); }
   Serial.printf("score67 panel fw %s, protomatter status %d (0 = ok), server %s:%d tls %d\n",
                 FW_VERSION, (int)status, SCORE67_HOST, SCORE67_PORT, SCORE67_TLS);
@@ -216,17 +343,56 @@ void loop() {
       if (line == "?") Serial.printf("state %d wifi %s rssi %d id %s token %d feed %s code %s heap %u\n", (int)st.state, st.ssid, st.rssi,
                                      st.displayId, st.haveToken, feed.valid ? feed.mode : "-", feed.code, ESP.getFreeHeap());
       else if (line == "c") showCodeUntil = now + 10000;
+      else if (line == "fps") {   // panel refresh rate (below ~200 Hz cameras and eyes see flicker)
+        panel->getFrameCount();
+        delay(1000);
+        Serial.printf("[panel] refresh %u Hz\n", (unsigned)panel->getFrameCount());
+      }
       else if (line == "ble" || line == "breakout") { breakout.reset(panelWidth, panelHeight, now); BleTest::start(); }
       else if (line == "ble0" && BleTest::active()) BleTest::stop();
       else if (line == "w") { net.startPortal(); feed = Feed(); }
-      else if (line == "panel64" || line == "panel32" || line == "panel128") {
-        const int width = line == "panel128" ? 128 : 64;
-        const int height = line == "panel32" ? 32 : 64;
+      else if (line.startsWith("depth ")) {
+        // depth <1..6>: colour bit planes on the 2x2 board, applied after a restart
+        int depth = line.substring(6).toInt();
+        Preferences displayPrefs;
+        if (depth < 1 || depth > 6) Serial.println("[panel] depth 1..6");
+        else if (displayPrefs.begin("s67-display", false)) {
+          displayPrefs.putInt("depth", depth); displayPrefs.end();
+          Serial.printf("[panel] depth %d saved; restarting\n", depth);
+          Serial.flush(); delay(300); ESP.restart();
+        }
+      }
+      else if (line.startsWith("power ")) {
+        // power <mA per panel>, e.g. power 1500; power 0 = no limit
+        int mA = line.substring(6).toInt();
+        if (!quad) Serial.println("[panel] power needs panel2x2 or panel2x2-64 first");
+        else if (mA < 0 || mA > 8000) Serial.println("[panel] power 0..8000 (mA per panel, 0 = no limit)");
+        else {
+          quad->limitMilliAmps = mA;
+          Preferences displayPrefs;
+          if (displayPrefs.begin("s67-display", false)) { displayPrefs.putInt("power_ma", mA); displayPrefs.end(); }
+          Serial.printf("[panel] power limit %d mA per panel saved\n", mA);
+        }
+      }
+      else if (line.startsWith("tiles ")) {
+        String spec = line.substring(6); spec.trim(); spec.toUpperCase();
+        if (!quad) Serial.println("[panel] tiles needs panel2x2 first");
+        else if (!quad->parse(spec.c_str())) Serial.println("[panel] Invalid tiles, e.g. tiles TL,TR,BL,BR (chain order, * = upside down)");
+        else {
+          Preferences displayPrefs;
+          if (displayPrefs.begin("s67-display", false)) { displayPrefs.putString("tiles", spec); displayPrefs.end(); }
+          Serial.printf("[panel] tiles %s saved\n", spec.c_str());
+        }
+      }
+      else if (line == "panel64" || line == "panel32" || line == "panel128" || line == "panel2x2" || line == "panel2x2-64") {
+        const bool quadMode = line.startsWith("panel2x2");
+        const int width = line == "panel128" || quadMode ? 128 : 64;
+        const int height = line == "panel32" ? 32 : line == "panel2x2-64" ? 128 : 64;
         Preferences displayPrefs;
         if (!displayPrefs.begin("s67-display", false)) {
           Serial.println("[panel] Could not open settings");
         } else {
-          bool ok = displayPrefs.putInt("width", width) && displayPrefs.putInt("height", height);
+          bool ok = displayPrefs.putInt("width", width) && displayPrefs.putInt("height", height) && displayPrefs.putBool("quad", quadMode);
           displayPrefs.end();
           if (ok) {
             Serial.printf("[panel] Saved %dx%d; restarting\n", width, height);
@@ -239,7 +405,7 @@ void loop() {
         else Serial.println("[admin] Password must be 8 to 80 characters");
       }
       else if (line == "r") { net.forgetDevice(); feed = Feed(); }
-      else if (line.length() == 2 && line[0] == 't' && line[1] >= '0' && line[1] <= '8') {
+      else if (line.length() == 2 && line[0] == 't' && line[1] >= '0' && line[1] <= '9') {
         testPattern = line[1] - '0';
         Serial.printf("[test] pattern %d\n", testPattern);
       }
@@ -254,7 +420,7 @@ void loop() {
   if (feed.valid && !strcmp(feed.mode, "idle") && !BleTest::connected()) net.checkUpdate(feed.firmware);
   canvas.brightness = feed.valid ? feed.brightness : 60;
   panel->fillScreen(0);
-  if (testPattern) { drawTest(now); panel->show(); return; }
+  if (testPattern) { drawTest(now); present(); return; }
   static bool gameWasConnected = false;
   bool gameConnected = BleTest::connected();
   if (gameConnected && !gameWasConnected) { arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; }
@@ -265,7 +431,7 @@ void loop() {
       if (command == 'A') arcadeSelection = (arcadeSelection + 2) % 3;
       if (command == 'C') arcadeSelection = (arcadeSelection + 1) % 3;
       if (command == 'E') {
-        if (arcadeSelection == 2) { BleTest::disconnectAll(); panel->show(); return; }
+        if (arcadeSelection == 2) { BleTest::disconnectAll(); present(); return; }
         arcadeGame = arcadeSelection;
         if (arcadeGame == 0) breakout.reset(panelWidth, panelHeight, now);
         else galaga.reset(panelWidth, panelHeight, now);
@@ -277,9 +443,9 @@ void loop() {
         centred(arcadeSelection == 0 ? "> BREAKOUT" : "  BREAKOUT", 9, COLOR_TEXT);
         centred(arcadeSelection == 1 ? "> GALAGA" : "  GALAGA", 17, COLOR_TEXT);
         centred(arcadeSelection == 2 ? "> EXIT" : "  EXIT", 25, COLOR_TEXT);
-        panel->show(); return;
+        present(); return;
       }
-    } else if (command == 'F') { arcadeScreen = ArcadeScreen::MENU; panel->show(); return; }
+    } else if (command == 'F') { arcadeScreen = ArcadeScreen::MENU; present(); return; }
     if (arcadeGame == 0) {
       breakout.update(now, BleTest::position(), true); breakout.draw(canvas);
       if (!breakout.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
@@ -289,7 +455,7 @@ void loop() {
       if (!galaga.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
       else if (!galaga.lives()) centred("GAME OVER", panelHeight / 2, COLOR_TEXT);
     }
-    panel->show(); return;
+    present(); return;
   }
   if (st.state == NetState::PORTAL) {
     centred(Intro::text(), panelHeight > 32 ? 15 : 3, Intro::color(), now);
@@ -310,5 +476,5 @@ void loop() {
   else renderFeed(canvas, feed, now - received);
   // Red dot top right while the server connection is down (the last state stays).
   if (feed.valid && st.state != NetState::ONLINE) canvas.set(panelWidth - 1, 0, COLOR_RED);
-  panel->show();
+  present();
 }

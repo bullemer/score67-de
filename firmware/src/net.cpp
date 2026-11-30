@@ -102,15 +102,19 @@ void portalPage() {
   }
   Preferences displayPrefs;
   int height = PANEL_H, width = PANEL_W;
+  bool quad = false;
   if (displayPrefs.begin("s67-display", true)) {
     height = displayPrefs.getInt("height", PANEL_H);
     width = displayPrefs.getInt("width", PANEL_W);
+    quad = displayPrefs.getBool("quad", false);
     displayPrefs.end();
   }
   page += F("<h3>LED-Panel / LED panel</h3><form method=post action=/display><label for=height>Panelgröße / Panel size</label><select id=height name=panel>");
   page += String("<option value=64x32") + (width == 64 && height == 32 ? " selected" : "") + ">64 × 32 (1/16 scan)</option>";
   page += String("<option value=64x64") + (width == 64 && height == 64 ? " selected" : "") + ">64 × 64 (1/32 scan, E)</option>";
-  page += String("<option value=128x64") + (width == 128 && height == 64 ? " selected" : "") + ">128 × 64 (2 × 64 × 64, 1/32 scan)</option>";
+  page += String("<option value=128x64") + (width == 128 && height == 64 && !quad ? " selected" : "") + ">128 × 64 (2 × 64 × 64, 1/32 scan)</option>";
+  page += String("<option value=2x2") + (quad && height == 64 ? " selected" : "") + ">128 × 64 (4 × 64 × 32, 2 × 2)</option>";
+  page += String("<option value=2x2x64") + (quad && height == 128 ? " selected" : "") + ">128 × 128 (4 × 64 × 64, 2 × 2)</option>";
   page += F("</select><button type=submit>Speichern und neu starten / Save and reboot</button></form>");
   page += F("<p><small>Die Tafel merkt sich bis zu 3 WLANs und probiert sie der Reihe nach.</small></p></body></html>");
   portal->send(200, "text/html; charset=utf-8", page);
@@ -207,9 +211,11 @@ void Net::startPortal() {
     });
     portal->on("/display", HTTP_POST, [] {
       String value = portal->arg("panel");
-      if (value != "64x32" && value != "64x64" && value != "128x64") { portal->send(400, "text/plain", "Invalid panel size"); return; }
+      if (value != "64x32" && value != "64x64" && value != "128x64" && value != "2x2" && value != "2x2x64") { portal->send(400, "text/plain", "Invalid panel size"); return; }
+      const bool quadMode = value.startsWith("2x2");
       Preferences displayPrefs;
-      if (!displayPrefs.begin("s67-display", false) || !displayPrefs.putInt("width", value == "128x64" ? 128 : 64) || !displayPrefs.putInt("height", value == "64x32" ? 32 : 64)) {
+      if (!displayPrefs.begin("s67-display", false) || !displayPrefs.putInt("width", value == "128x64" || quadMode ? 128 : 64) ||
+          !displayPrefs.putInt("height", value == "64x32" ? 32 : value == "2x2x64" ? 128 : 64) || !displayPrefs.putBool("quad", quadMode)) {
         portal->send(500, "text/plain", "Could not save panel size"); return;
       }
       displayPrefs.end();
