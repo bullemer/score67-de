@@ -1,4 +1,6 @@
 from itertools import combinations
+
+import pytest
 import time
 from uuid import uuid4
 
@@ -153,3 +155,33 @@ def test_create_refuses_duplicate_teams_and_too_few(system):
     base = {"name": "Cup", "starts_at": int(time.time() * 1000)}
     assert client.post("/api/tournaments", json={**base, "teams": [{"name": "A"}, {"name": "a"}, {"name": "B"}]}).status_code == 422
     assert client.post("/api/tournaments", json={**base, "teams": [{"name": "A"}, {"name": "B"}]}).status_code == 422
+
+
+@pytest.mark.parametrize("system", [True], indirect=True)
+def test_tournament_and_the_one_running_game_rule(system):
+    """Production rule: one unfinished scoreboard per browser. Planning a tournament
+    is not playing: it can be created next to an open game and does not block
+    other scoreboards until one of its games runs."""
+    _, client = system
+    open_game = client.post("/api/scoreboards", json={}).json()["slug"]
+    start_body = {"name": "Cup", "starts_at": int(time.time() * 1000), "teams": [{"name": n} for n in "ABC"]}
+    created = client.post("/api/tournaments", json=start_body)
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    # The open game still blocks starting a tournament game, with a clear code.
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    second = t["games"][1]
+    r = client.post(f"/api/s/{slug}/matches/{second['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": second["revision"], "action": "activate", "data": {}})
+    assert r.status_code == 409 and r.json()["error"] == "active_scoreboard_exists"
+    # Once the open game is gone, the waiting tournament does not block a new scoreboard.
+    s = client.get(f"/api/s/{open_game}/state").json()
+    client.post(f"/api/s/{open_game}/matches/{s['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": s["revision"], "action": "trash", "data": {}})
+    # Any unplayed game may go first: game 2 starts although game 1 was never played.
+    second = client.get(f"/api/s/{slug}/tournament").json()["games"][1]
+    r = client.post(f"/api/s/{slug}/matches/{second['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": second["revision"], "action": "activate", "data": {}})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/s/{slug}/tournament").json()["games"][1]["active"]
+    assert client.post("/api/scoreboards", json={}).status_code == 201

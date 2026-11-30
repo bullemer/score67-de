@@ -732,6 +732,9 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             .order_by(Match.touched_at.desc(), Match.created_at.desc(), Board.slug)).all()
         result = []
         for b in rows:
+            # A tournament waiting for its next game is planning, not a game in progress.
+            if db.get(Tournament, b.slug) and (db.get(Match, b.active_match).state.get("phase") == "pre_game"):
+                continue
             try:
                 authorize(db, b.slug, request)
                 result.append(b)
@@ -1690,7 +1693,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         if not name:
             raise HTTPException(422, "invalid_value")
         with lock, app.state.sessions() as db:
-            require_free_device(db, request)
+            # No require_free_device: a new tournament only plans games. Starting one of
+            # them (activate) still needs the browser's other games to be finished.
             if limited(db, "tournament:" + digest(request.client.host if request.client else "unknown"), 10, 3600, now):
                 db.commit()
                 raise HTTPException(429, "rate_limited")
@@ -1883,7 +1887,9 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     if body.data.get("expected_active_match", b.active_match) != b.active_match:
                         raise HTTPException(409, "state_changed")
                     current = db.get(Match, b.active_match) if b.active_match else None
-                    if current and current.id != m.id and current.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
+                    # In a tournament any unplayed game may go first (the order is a plan).
+                    unplayed_blocks = single_active_board and not db.get(Tournament, slug)
+                    if current and current.id != m.id and current.state["phase"] in (("pre_game", "period_running", "break", "shootout") if unplayed_blocks else ("period_running", "break", "shootout")):
                         raise HTTPException(409, "finish_first")
                     if m.archived_at or m.trashed_at:
                         raise HTTPException(409, "restore_first")
