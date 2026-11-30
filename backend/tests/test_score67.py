@@ -16,7 +16,7 @@ from score67.domain import RuleError, apply, elapsed, initial_state
 
 
 @pytest.fixture
-def system(tmp_path, monkeypatch):
+def system(tmp_path, monkeypatch, request):
     url = os.getenv('TEST_DATABASE_URL', f'sqlite:///{tmp_path}/test.db')
     if not url.startswith('sqlite'):
         # Only disposable test databases may be reset. Never use production here.
@@ -30,7 +30,9 @@ def system(tmp_path, monkeypatch):
     migrations.upgrade(Config(str(Path(__file__).parents[1] / 'alembic.ini')), 'head')
     monkeypatch.setenv('AUTO_CREATE_SCHEMA', 'false')
     monkeypatch.setenv('TRASH_INTERVAL_SECONDS', '0')
-    app = create_app(url, secure_cookies=False)
+    # Existing scenarios deliberately seed multiple legacy boards. Policy tests
+    # opt into the production default via indirect parametrization below.
+    app = create_app(url, secure_cookies=False, single_active_board=getattr(request, 'param', False))
     with TestClient(app) as client:
         yield app, client
 
@@ -523,7 +525,7 @@ def test_squad_attribution_corrections_and_undo(system):
     undone = command(client, slug, 'undo', {'event_id': corrected['events'][-1]['id']}).json()
     assert undone['home']['counters']['yellow_cards'] == 2
     command(client, slug, 'yellow_card', {'team': 'home', 'player_id': alice['id']})
-    assert state(client, slug)['home']['counters']['red_cards'] == 0
+    assert state(client, slug)['home']['counters']['red_cards'] == 1   # Alice's second yellow: yellow-red
     assert command(client, slug, 'red_card', {'team': 'home', 'player_id': alice['id']}).json()['events'][-1]['player'] == alice
     command(client, slug, 'squad', {'team': 'home', 'players': [{**bob, 'name': 'Renamed'}]})
     assert next(e for e in state(client, slug)['events'] if e['id'] == goal['id'])['player']['name'] == 'Alice'
@@ -873,12 +875,13 @@ def test_live_basketball_player_statistics_corrections_and_history(system):
     command(client, slug, 'squad', {'team': 'home', 'players': []})
     assert row(player['id'])['ast'] == 1
     match_id = control_state(client, slug)['match_id']
-    # All seven columns, including PF, stay private.
+    # The statistics table stays private. Rebounds and assists appear as entries in
+    # the extended ticker; steals, blocks and turnovers do not.
     public = TestClient(app)
     for endpoint in (f'/api/s/{slug}/state', f'/api/s/{slug}/matches/{match_id}/state'):
         result = public.get(endpoint).json()
         assert 'statistics' not in result['home']
-        assert not any(e['type'] in kinds for e in result['events'])
+        assert not any(e['type'] in kinds and e['type'] not in ('rebound', 'assist') for e in result['events'])
     with public.websocket_connect(f'/ws/s/{slug}') as ws:
         assert 'statistics' not in ws.receive_json()['home']
     command(client, slug, 'game_end')
@@ -1037,6 +1040,8 @@ def test_cleaner_preserves_unstarted_games_and_trashes_abandoned_games(system):
         assert clean_matches(db, t0 + 23 * hour) == (0, 0)
     with app.state.sessions() as db:
         assert clean_matches(db, t0 + 25 * hour) == (1, 0)          # abandoned running game
+    with app.state.sessions() as db:
+        assert clean_matches(db, t0 + 29 * 24 * hour) == (0, 0)          # an unstarted board survives four weeks
     gone = state(client, running)
     assert gone['phase'] == 'no_match'                               # removed from stream/controller
     game = next(g for b in client.get('/api/dashboard').json()['boards'] if b['slug'] == running for g in b['matches'])
@@ -1096,6 +1101,15 @@ def test_overdue_games_end_automatically(system):
         assert end.payload['type'] == 'game_end' and end.payload['automatic']
         end_id = end.id
     assert command(client, football, 'undo', {'event_id': end_id}).json()['phase'] == 'period_running'
+    # Reopened for corrections: it stays open until it has been quiet again.
+    from score67.db import Match
+    with app.state.sessions() as db:
+        reopened = db.scalar(select(Match).where(Match.slug == football))
+        assert reopened.touched_at >= t0                              # the undo counts as activity
+        reopened.touched_at = t0 + 190 * minute                       # as if undone 190 min after kickoff
+        db.commit()
+        assert finish_overdue_matches(db, t0 + 195 * minute) == 0
+        assert finish_overdue_matches(db, t0 + 206 * minute) == 1
 
 
 def test_private_board_hides_spectators_but_keeps_controllers_and_obs(system):
@@ -1148,7 +1162,7 @@ def test_basketball_free_throws_made_and_missed(system):
     assert s['home']['score'] == 2 and s['home']['statistics']['totals']['ftm'] == 2
     assert command(client, slug, 'score', {'team': 'home', 'points': 2, 'detail': 'free_throw'}).status_code == 422
     assert command(client, slug, 'score', {'team': 'home', 'points': 1, 'detail': 'penalty'}).status_code == 422
-    assert not any(e['type'] == 'free_throw_missed' for e in state(client, slug)['events'])
+    assert any(e['type'] == 'free_throw_missed' for e in state(client, slug)['events'])   # shown in the extended ticker
 
 
 def test_admin_score_adjustment_is_logged_and_undoable(system):
@@ -1524,7 +1538,7 @@ def test_pages_are_readable_without_javascript_and_listed_for_search(system):
     assert '<link rel="canonical" href="http://testserver/">' in landing and 'hreflang="en"' in landing
     assert 'application/ld+json' in landing and 'Navisense GmbH' in landing
     english = client.get('/features?lang=en').text
-    assert 'lang="en"' in english and 'Features: live ticker' in english and '?lang=en">' in english
+    assert 'lang="en"' in english and 'Score67 Features: Live Scoreboards, Chat' in english and '?lang=en">' in english
     # Games, the Flutter app and moderation stay out of search results.
     slug = create(client)['slug']
     assert '<meta name="robots" content="noindex">' in client.get(f'/s/{slug}').text
@@ -2125,3 +2139,457 @@ def test_led_feed_and_preview_for_extra_time_and_shootout():
     assert period_label(s) == 'P 4:3' and clock(s, 0) == {'visible': False}
     s.update(phase='finished', home={'name': 'A', 'score': 2}, away={'name': 'B', 'score': 2})
     assert summary(s, 'de')[0] == 'A 2 : 2 B (4:3 i. E.) · ENDSTAND'
+
+
+def test_saved_teams_belong_to_the_browser(system):
+    _, client = system
+    body = {"sport": "basketball", "name": "BHV U14", "short": "BHV", "color": "#c8102e",
+            "players": [{"number": "07", "name": "Kim"}, {"number": "4", "name": ""}]}
+    saved = client.post("/api/teams", json=body)
+    assert saved.status_code == 200
+    assert saved.json()["players"][0] == {"number": "7", "name": "Kim"}
+    # The same name replaces the earlier version.
+    client.post("/api/teams", json={**body, "name": "bhv u14", "players": [{"number": "9", "name": ""}]})
+    teams = client.get("/api/teams?sport=basketball").json()["teams"]
+    assert [len(t["players"]) for t in teams] == [1]
+    assert client.get("/api/teams?sport=football").json()["teams"] == []
+    # A repeated number is refused, also through the API.
+    twice = {**body, "players": [{"number": "7", "name": ""}, {"number": "07", "name": ""}]}
+    assert client.post("/api/teams", json=twice).status_code == 400
+    # Another browser neither sees nor deletes it.
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    assert client.get("/api/teams").json()["teams"] == []
+    assert client.delete(f"/api/teams/{teams[0]['id']}").status_code == 404
+    client.cookies.update(cookies)
+    assert client.delete(f"/api/teams/{teams[0]['id']}").status_code == 200
+    assert client.get("/api/teams").json()["teams"] == []
+
+
+def test_period_jump_back_and_forward_keeps_entries(system):
+    _, client = system
+    slug = create(client)['slug']
+    command(client, slug, 'settings', {'period_count': 4, 'period_length_min': 10})
+    command(client, slug, 'period_start')
+    command(client, slug, 'score', {'team': 'home', 'points': 1})
+    command(client, slug, 'period_end')
+    command(client, slug, 'period_start')  # period 2 started by mistake
+    command(client, slug, 'score', {'team': 'away', 'points': 1})
+    back = command(client, slug, 'period_set', {'period': 1}).json()
+    # Football has no Play button: its clock runs on after the jump.
+    assert back['period'] == 1 and back['phase'] == 'period_running' and back['clock']['running']
+    assert back['home']['score'] == 1 and back['away']['score'] == 1
+    # The jump itself can be undone.
+    undone = command(client, slug, 'undo', {'event_id': back['events'][-1]['id']}).json()
+    assert undone['period'] == 2
+    forward = command(client, slug, 'period_set', {'period': 4}).json()
+    assert forward['period'] == 4 and forward['clock']['elapsed_ms'] == 0
+    # An ended game can be reopened; nonsense is refused.
+    ended = command(client, slug, 'game_end').json()
+    assert ended['phase'] == 'finished'
+    reopened = command(client, slug, 'period_set', {'period': 4}).json()
+    assert reopened['phase'] == 'period_running'
+    assert command(client, slug, 'period_set', {'period': 4}).status_code == 422
+    assert command(client, slug, 'period_set', {'period': 9}).status_code == 422
+
+
+def test_controller_shortcuts_follow_unfinished_games_and_permissions(system):
+    app, client = system
+    slug = create(client)['slug']
+    assert client.get('/api/active-games').json()['games'] == [
+        {'slug': slug, 'home': 'Home', 'away': 'Guest'}]
+    # Unstarted games remain reachable even after the former 24-hour limit.
+    with app.state.sessions() as db:
+        from score67.db import Match
+        match = db.get(Match, state(client, slug)['match_id'])
+        match.created_at -= 3 * 86400
+        db.commit()
+    assert client.get('/api/active-games').json()['games'][0]['slug'] == slug
+    with TestClient(app) as stranger:
+        assert stranger.get('/api/active-games').json() == {'games': []}
+    for path in ['/', '/features', '/about', '/forum', '/live', '/impressum',
+                 '/datenschutz', f'/s/{slug}', f'/s/{slug}/led']:
+        assert '/static/active-games.mjs' in client.get(path).text
+    assert '/static/active-games.mjs' not in client.get(f'/s/{slug}/overlay').text
+    command(client, slug, 'game_end')
+    assert client.get('/api/active-games').json() == {'games': []}
+    command(client, slug, 'undo', {'event_id': state(client, slug)['events'][-1]['id']})
+    assert client.get('/api/active-games').json()['games'][0]['slug'] == slug
+
+
+def test_watching_now_counts_spectators_but_not_controller_or_reads(system):
+    app, controller = system
+    slug = create(controller)['slug']
+    endpoint = f'/api/s/{slug}/audience'
+    first, second = TestClient(app), TestClient(app)
+    assert first.get(endpoint).json() == {'watching_now': 0}
+    assert controller.post(endpoint, json={}).json() == {'watching_now': 0}
+    assert first.post(endpoint, json={}).json() == {'watching_now': 1}
+    assert first.cookies.get('score67_viewer')
+    assert first.post(endpoint, json={}).json() == {'watching_now': 1}
+    assert second.post(endpoint, json={}).json() == {'watching_now': 2}
+    assert controller.get(endpoint).json() == {'watching_now': 2}
+    assert controller.get(endpoint).headers['cache-control'] == 'no-store'
+    assert 'id="watching-now"' in first.get(f'/s/{slug}').text
+    assert 'id="watching-now"' not in first.get(f'/s/{slug}/overlay').text
+    assert first.post('/api/s/nonexistent/audience', json={}).status_code == 404
+    with app.state.sessions() as db:
+        db.get(Board, slug).private = True
+        db.commit()
+    assert first.post(endpoint, json={}).status_code == 403
+    assert first.get(endpoint).status_code == 403
+    assert controller.get(endpoint).status_code == 200
+
+
+def test_chat_shared_delivery_validation_moderation_and_privacy(system):
+    app, controller = system
+    slug = create(controller)['slug']
+    endpoint = f'/api/s/{slug}/chat'
+    spectator = TestClient(app)
+    assert spectator.get(endpoint).json()['messages'] == []
+    sent = spectator.post(endpoint, json={'text': '<script>alert(1)</script>'})
+    assert sent.status_code == 201, sent.text
+    message = sent.json()['messages'][0]
+    assert message['name'] == '' and message['controller'] is False
+    assert 0 <= sent.json()['server_now'] - message['created_at'] < 1000
+    assert message['text'] == '<script>alert(1)</script>'
+    assert controller.get(endpoint).json()['messages'] == sent.json()['messages']
+    answer = controller.post(endpoint, json={'name': 'Scorer', 'text': 'Welcome!'}).json()['messages'][-1]
+    assert answer['controller'] is True
+    assert spectator.get(endpoint).json()['messages'][-1] == answer
+    assert spectator.delete(f"{endpoint}/{message['id']}").status_code == 401
+    assert controller.delete(f"{endpoint}/{message['id']}").json()['messages'] == [answer]
+    assert answer['name'] == ''  # Older clients may still send a name; it is ignored.
+    for body in [{'text': ' '}, {'text': 'a' * 501}, {}]:
+        assert spectator.post(endpoint, json=body).status_code == 422
+    assert spectator.post(endpoint, json={'name': 'Fan', 'text': 'Hi'},
+                          headers={'Origin': 'https://unrelated.example'}).status_code == 403
+    other = create(controller)['slug']
+    assert spectator.get(f'/api/s/{other}/chat').json()['messages'] == []
+    assert controller.delete(f"/api/s/{other}/chat/{answer['id']}").status_code == 404
+    assert 'id="game-chat"' in spectator.get(f'/s/{slug}').text
+    assert 'id="chat-name"' not in spectator.get(f'/s/{slug}').text
+    assert 'id="game-chat"' not in spectator.get(f'/s/{slug}/overlay').text
+    with app.state.sessions() as db:
+        db.get(Board, slug).private = True
+        db.commit()
+    assert spectator.get(endpoint).status_code == 403
+    assert spectator.post(endpoint, json={'name': 'Fan', 'text': 'hi'}).status_code == 403
+    assert controller.get(endpoint).status_code == 200
+
+
+def test_chat_rate_limit_and_recent_history(system):
+    app, controller = system
+    slug = create(controller)['slug']
+    endpoint = f'/api/s/{slug}/chat'
+    spectator = TestClient(app)
+    for i in range(10):
+        assert spectator.post(endpoint, json={'name': 'Fan', 'text': str(i)}).status_code == 201
+    assert spectator.post(endpoint, json={'name': 'Fan', 'text': 'too many'}).status_code == 429
+    from score67.db import ChatMessage
+    with app.state.sessions() as db:
+        for i in range(105):
+            db.add(ChatMessage(id=str(uuid4()), slug=slug, name='Old', text=str(i),
+                               controller=False, created_at=i))
+        db.commit()
+    result = controller.post(endpoint, json={'name': 'Scorer', 'text': 'Latest'})
+    assert result.status_code == 201
+    assert len(result.json()['messages']) == 100
+    with app.state.sessions() as db:
+        assert len(list(db.scalars(select(ChatMessage).where(ChatMessage.slug == slug)))) == 100
+
+
+@pytest.mark.parametrize('system', [True], indirect=True)
+def test_one_unfinished_scoreboard_per_device_until_end_or_trash(system):
+    app, client = system
+    slug = create(client)['slug']
+    blocked = client.post('/api/scoreboards', json={})
+    assert blocked.status_code == 409
+    assert blocked.json()['error'] == 'active_scoreboard_exists'
+    assert command(client, slug, 'archive').status_code == 409
+    other = TestClient(app)
+    other_board = create(other)
+    assert client.post(f"/api/s/{other_board['slug']}/admin/claim", json={'pin': other_board['pin']}).status_code == 409
+    assert command(client, slug, 'game_end').status_code == 200
+    next_slug = create(client)['slug']
+    assert client.get('/api/active-games').json()['games'][0]['slug'] == next_slug
+    assert command(client, slug, 'new_match').status_code == 409
+    assert command(client, slug, 'undo', {'event_id': state(client, slug)['events'][-1]['id']}).status_code == 409
+    assert command(client, next_slug, 'trash').status_code == 200
+    third = create(client)['slug']
+    assert third != next_slug
+    assert len(client.get('/api/dashboard').json()['boards']) == 3
+
+
+@pytest.mark.parametrize('system', [True], indirect=True)
+def test_creation_race_has_only_one_winner_on_known_device(system):
+    app, client = system
+    slug = create(client)['slug']
+    command(client, slug, 'game_end')
+    def attempt(_):
+        tab = TestClient(app)
+        tab.cookies.update(client.cookies)
+        return tab.post('/api/scoreboards', json={}).status_code
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(attempt, range(2))) == [201, 409]
+
+
+def test_release_update_page_and_cache_headers(system):
+    _, client = system
+    release = client.get('/api/release')
+    import tomllib
+    version = tomllib.loads((Path(__file__).parents[1] / 'pyproject.toml').read_text())['project']['version']
+    assert release.status_code == 200 and release.json()['version'] == version
+    assert release.headers['cache-control'] == 'no-store'
+    page = client.get('/update?lang=en&return=/dashboard')
+    assert 'Update app' in page.text and 'update.mjs' in page.text
+    assert page.headers['cache-control'] == 'no-store'
+    for path in ['/static/update.mjs', '/i18n/en.json']:
+        assert client.get(path).headers['cache-control'] == 'no-cache'
+
+
+def test_viewer_sockets_are_capped_per_address(system, monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+    monkeypatch.setenv('WS_PER_IP_LIMIT', '2')
+    with TestClient(create_app(os.environ['DATABASE_URL'], secure_cookies=False)) as client:
+        slug = create(client)['slug']
+        with client.websocket_connect(f'/ws/s/{slug}') as one, client.websocket_connect(f'/ws/s/{slug}') as two:
+            assert one.receive_json()['revision'] == two.receive_json()['revision']
+            with pytest.raises(WebSocketDisconnect) as refused:
+                with client.websocket_connect(f'/ws/s/{slug}'):
+                    pass
+            assert refused.value.code == 1013
+        # Closed sockets free their place again.
+        with client.websocket_connect(f'/ws/s/{slug}') as again:
+            assert again.receive_json()['match_id']
+
+
+def test_link_preview_is_drawn_once_per_score(system, monkeypatch):
+    from score67 import preview
+    _, client = system
+    slug = create(client)['slug']
+    drawn, render = [], preview.render
+    monkeypatch.setattr(preview, 'render', lambda *a, **k: drawn.append(1) or render(*a, **k))
+    first = client.get(f'/s/{slug}/preview.png?r=1')
+    assert first.status_code == 200 and client.get(f'/s/{slug}/preview.png?r=2').content == first.content
+    assert len(drawn) == 1
+    command(client, slug, 'period_start')
+    command(client, slug, 'score', {'team': 'home', 'points': 1})
+    assert client.get(f'/s/{slug}/preview.png').content != first.content and len(drawn) == 2
+    assert client.get('/preview.png').content == client.get('/preview.png?x=1').content and len(drawn) == 3
+
+
+def test_a_failing_maintenance_job_is_logged_and_does_not_stop_the_others(system, monkeypatch, caplog):
+    import time, score67.app as module
+    url = os.environ['DATABASE_URL']
+    monkeypatch.setenv('TRASH_INTERVAL_SECONDS', '0.05')
+    ran = []
+    def broken(db):
+        raise ValueError('bad row')
+    monkeypatch.setattr(module, 'finish_overdue_matches', broken)
+    monkeypatch.setattr(module, 'clean_matches', lambda db: ran.append(1))
+    with caplog.at_level('ERROR', logger='score67'), TestClient(create_app(url, secure_cookies=False)) as client:
+        for _ in range(40):
+            if ran:
+                break
+            client.get('/health')
+            time.sleep(0.05)
+    assert ran and 'maintenance job broken failed' in caplog.text
+
+
+def test_basketball_period_jump_keeps_the_clock_stopped(system):
+    _, client = system
+    slug = client.post('/api/scoreboards', json={'sport': 'basketball'}).json()['slug']
+    command(client, slug, 'period_start')
+    command(client, slug, 'clock_start')
+    command(client, slug, 'period_end')
+    command(client, slug, 'period_start')
+    back = command(client, slug, 'period_set', {'period': 1}).json()
+    assert back['period'] == 1 and not back['clock']['running']
+    assert command(client, slug, 'clock_start').json()['clock']['running']
+
+
+def test_late_clock_stop_freezes_where_the_scorer_saw_it():
+    from score67.domain import apply, initial_state
+    s = initial_state(4, 10, 'basketball')
+    s, *_ = apply(s, 'period_start', {}, 1_000)
+    s, *_ = apply(s, 'clock_start', {}, 1_000)
+    # Tapped at 0:05 played, delivered 20 s later.
+    late, event, _ = apply(s, 'clock_stop', {'elapsed_ms': 5_000}, 26_000)
+    assert late['clock'] == {**late['clock'], 'elapsed_ms': 5_000, 'running': False} and event['clock_ms'] == 5_000
+    # Never beyond what the server clock has run, never before the last start.
+    assert apply(s, 'clock_stop', {'elapsed_ms': 90_000}, 26_000)[0]['clock']['elapsed_ms'] == 25_000
+    again, *_ = apply(late, 'clock_start', {}, 30_000)
+    assert apply(again, 'clock_stop', {'elapsed_ms': 0}, 31_000)[0]['clock']['elapsed_ms'] == 5_000
+    assert apply(s, 'clock_stop', {}, 26_000)[0]['clock']['elapsed_ms'] == 25_000
+
+
+def test_backslash_in_a_title_does_not_break_the_page():
+    from score67 import seo
+    page = seo.fill('<html lang="en"><title>x</title>', 'en', title='FC A\\B \\1 \\g<0> C:\\Users')
+    assert '<title>FC A\\B \\1 \\g&lt;0&gt; C:\\Users</title>' in page
+
+
+def test_second_yellow_is_a_yellow_red_and_follows_corrections(system):
+    _, client = system
+    slug = create(client)['slug']
+    ids = [str(uuid4()) for _ in range(2)]
+    command(client, slug, 'squad', {'team': 'home', 'players': [{'id': i, 'number': str(n), 'name': ''} for n, i in enumerate(ids, 4)]})
+    command(client, slug, 'period_start')
+    first = command(client, slug, 'yellow_card', {'team': 'home', 'player_id': ids[0], 'second': True}).json()
+    assert not first['events'][-1].get('second_yellow') and first['home']['counters'] == {**first['home']['counters'], 'yellow_cards': 1, 'red_cards': 0}
+    other = command(client, slug, 'yellow_card', {'team': 'home', 'player_id': ids[1]}).json()
+    assert not other['events'][-1].get('second_yellow')
+    assert not command(client, slug, 'yellow_card', {'team': 'home'}).json()['events'][-1].get('second_yellow')   # no player named
+    second = command(client, slug, 'yellow_card', {'team': 'home', 'player_id': ids[0]}).json()
+    assert second['events'][-1]['second_yellow'] and second['home']['counters']['yellow_cards'] == 4 and second['home']['counters']['red_cards'] == 1
+    # Taking the second yellow back takes the red back as well.
+    undone = command(client, slug, 'yellow_card_correction', {'team': 'home', 'event_id': second['events'][-1]['id']}).json()
+    assert undone['home']['counters']['yellow_cards'] == 3 and undone['home']['counters']['red_cards'] == 0
+    again = command(client, slug, 'yellow_card', {'team': 'home', 'player_id': ids[0]}).json()
+    assert again['events'][-1]['second_yellow'] and again['home']['counters']['red_cards'] == 1
+
+
+def test_own_goal_counts_for_the_other_team_and_names_the_unlucky_player(system):
+    _, client = system
+    slug = create(client)['slug']
+    player = str(uuid4())
+    command(client, slug, 'squad', {'team': 'home', 'players': [{'id': player, 'number': '5', 'name': 'Kim'}]})
+    command(client, slug, 'period_start')
+    s = command(client, slug, 'score', {'team': 'away', 'points': 1, 'detail': 'own_goal', 'player_id': player}).json()
+    assert (s['home']['score'], s['away']['score']) == (0, 1)
+    goal = s['events'][-1]
+    assert goal['detail'] == 'own_goal' and goal['team'] == 'away' and goal['player']['name'] == 'Kim'
+    # A player of the scoring team cannot be the own-goal scorer.
+    assert command(client, slug, 'score', {'team': 'home', 'points': 1, 'detail': 'own_goal', 'player_id': player}).status_code == 422
+    assert command(client, slug, 'score', {'team': 'home', 'points': 1, 'detail': 'own_goal'}).json()['home']['score'] == 1
+
+
+def test_football_clock_can_be_paused_and_runs_into_added_time():
+    s = initial_state(2, 45)
+    s, *_ = apply(s, 'period_start', {}, 0)
+    s, *_ = apply(s, 'clock_stop', {}, 10 * 60000)
+    assert not s['clock']['running'] and elapsed(s, 30 * 60000) == 10 * 60000
+    s, *_ = apply(s, 'clock_start', {}, 30 * 60000)
+    assert s['clock']['running'] and elapsed(s, 31 * 60000) == 11 * 60000
+    # Stopped in added time, it starts again (no cap at 45:00 as in basketball).
+    s, *_ = apply(s, 'clock_stop', {}, 67 * 60000)
+    assert elapsed(s, 0) == 47 * 60000
+    assert apply(s, 'clock_start', {}, 70 * 60000)[0]['clock']['running']
+    with pytest.raises(RuleError):
+        apply(s, 'clock_set', {'remaining_ms': 1000}, 0)
+    # Ending the half while paused keeps the paused time.
+    assert apply(s, 'period_end', {}, 99 * 60000)[0]['clock']['elapsed_ms'] == 47 * 60000
+
+
+def test_unsportsmanlike_foul_counts_as_player_and_team_foul(system):
+    _, client = system
+    slug = client.post('/api/scoreboards', json={'sport': 'basketball'}).json()['slug']
+    player = str(uuid4())
+    command(client, slug, 'squad', {'team': 'home', 'players': [{'id': player, 'number': '7', 'name': ''}]})
+    command(client, slug, 'period_start')
+    s = command(client, slug, 'technical_foul', {'team': 'home', 'player_id': player, 'kind': 'unsportsmanlike'}).json()
+    foul = s['events'][-1]
+    assert foul['kind'] == 'unsportsmanlike' and foul['counts_team'] and s['home']['counters']['team_fouls'] == 1
+    assert next(p for p in s['home']['personal_fouls'] if p['id'] == player)['fouls'] == 1
+    # Without a named player it is still a team foul (a coach technical is not).
+    assert command(client, slug, 'technical_foul', {'team': 'home', 'kind': 'unsportsmanlike'}).json()['home']['counters']['team_fouls'] == 2
+    assert command(client, slug, 'technical_foul', {'team': 'home'}).json()['home']['counters']['team_fouls'] == 2
+    assert command(client, slug, 'technical_foul', {'team': 'home', 'kind': 'flagrant'}).status_code == 422
+
+
+def tennis_match(**options):
+    s = initial_state(sport='tennis', **options)
+    return apply(s, 'period_start', {}, 0)[0]
+
+
+def test_tennis_match_tiebreak_replaces_the_deciding_set():
+    s = tennis_match(tennis_mode='simple', tennis_deciding='match_tiebreak')
+    s, *_ = apply(s, 'tennis_set', {'games': [6, 3]}, 0)
+    assert not s['tennis']['tiebreak']
+    s, *_ = apply(s, 'tennis_set', {'games': [4, 6]}, 0)
+    t = s['tennis']
+    assert t['tiebreak'] and t['sets'] == [1, 1] and s['period'] == 3 and s['phase'] == 'period_running'
+    with pytest.raises(RuleError):
+        apply(s, 'tennis_game', {'team': 'home'}, 0)              # no games in a match tie-break
+    with pytest.raises(RuleError):
+        apply(s, 'tennis_set', {'games': [6, 4]}, 0)              # nor a full set
+    with pytest.raises(RuleError):
+        apply(s, 'tennis_set', {'games': [1, 0], 'tiebreak': [7, 5]}, 0)   # to 10, not 7
+    done, event, _ = apply(s, 'tennis_set', {'games': [1, 0], 'tiebreak': [10, 8]}, 0)
+    assert done['phase'] == 'finished' and done['tennis']['winner'] == 0 and event['match_won']
+    assert done['tennis']['set_scores'][-1] == {'games': [1, 0], 'tiebreak': [10, 8]}
+    # Point by point: first to 10 with two clear, the first server alternates as in any tie-break.
+    first = s['tennis']['tiebreak_first']
+    for _ in range(9):
+        s, *_ = apply(s, 'tennis_point', {'team': 'home'}, 0)
+        s, *_ = apply(s, 'tennis_point', {'team': 'away'}, 0)
+    assert s['tennis']['points'] == [9, 9] and s['phase'] == 'period_running'
+    s, *_ = apply(s, 'tennis_point', {'team': 'away'}, 0)
+    assert s['phase'] == 'period_running'                         # 9:10, not two clear
+    s, *_ = apply(s, 'tennis_point', {'team': 'away'}, 0)
+    assert s['phase'] == 'finished' and s['tennis']['winner'] == 1 and s['tennis']['set_scores'][-1] == {'games': [0, 1], 'tiebreak': [9, 11]}
+    assert first in (0, 1)
+    # The classic format still plays the third set out.
+    classic = tennis_match(tennis_mode='simple')
+    classic, *_ = apply(classic, 'tennis_set', {'games': [6, 3]}, 0)
+    classic, *_ = apply(classic, 'tennis_set', {'games': [4, 6]}, 0)
+    assert not classic['tennis']['tiebreak']
+    # Best of five: only the fifth set is replaced.
+    five = tennis_match(tennis_mode='simple', tennis_best_of=5, tennis_deciding='match_tiebreak')
+    for games in ([6, 3], [3, 6], [6, 3]):
+        five, *_ = apply(five, 'tennis_set', {'games': games}, 0)
+    assert not five['tennis']['tiebreak']
+    five, *_ = apply(five, 'tennis_set', {'games': [3, 6]}, 0)
+    assert five['tennis']['tiebreak']
+
+
+def test_tennis_retirement_names_the_winner():
+    s = tennis_match()
+    s, *_ = apply(s, 'tennis_point', {'team': 'home'}, 0)
+    done, event, _ = apply(s, 'game_end', {'winner': 'away'}, 0)
+    assert done['phase'] == 'finished' and done['tennis']['winner'] == 1 and event['retired'] and event['match_won'] and event['team'] == 'away'
+    abandoned, event, _ = apply(s, 'game_end', {}, 0)
+    assert abandoned['tennis']['winner'] is None and 'match_won' not in event
+    with pytest.raises(RuleError):
+        apply(s, 'game_end', {'winner': 'nobody'}, 0)
+
+
+def test_missed_shots_and_possession_are_recorded_for_the_box_score(system):
+    _, client = system
+    slug = client.post('/api/scoreboards', json={'sport': 'basketball'}).json()['slug']
+    player = str(uuid4())
+    command(client, slug, 'squad', {'team': 'home', 'players': [{'id': player, 'number': '11', 'name': 'Luke'}]})
+    command(client, slug, 'period_start')
+    assert command(client, slug, 'possession', {'team': 'home'}).json()['possession'] == 'home'
+    for action, data in (('score', {'points': 2}), ('score', {'points': 3}), ('two_missed', {}), ('two_missed', {}), ('three_missed', {}), ('assist', {})):
+        command(client, slug, action, {'team': 'home', 'player_id': player, **data})
+    s = command(client, slug, 'possession', {'team': 'away'}).json()
+    row = next(p for p in s['home']['statistics']['players'] if p['id'] == player)
+    assert (row['pts'], row['fgm2'], row['fgx2'], row['fgm3'], row['fgx3'], row['ast']) == (5, 1, 2, 1, 1, 1)
+    assert s['possession'] == 'away' and [e['team'] for e in s['events'] if e['type'] == 'possession'] == ['home', 'away']
+    # A missed shot can be taken back like any other entry; spectators do not get the misses.
+    back = command(client, slug, 'two_missed_correction', {'team': 'home'}).json()
+    assert next(p for p in back['home']['statistics']['players'] if p['id'] == player)['fgx2'] == 1
+    # Spectators see misses and assists in the extended ticker, corrected ones marked.
+    public = state(client, slug)['events']
+    assert [e['type'] for e in public if e['type'] in ('two_missed', 'three_missed', 'assist')] == ['two_missed', 'two_missed', 'three_missed', 'assist']
+    assert sum(1 for e in public if e['type'] == 'two_missed' and e['corrected']) == 1
+    assert command(client, slug, 'three_missed', {'team': 'nobody'}).status_code == 422
+
+
+def test_saved_team_is_edited_and_renamed_by_id(system):
+    _, client = system
+    body = {"sport": "basketball", "name": "BSV U14", "short": "BSV", "color": "#c8102e", "players": [{"number": "11", "name": "Luke"}]}
+    first = client.post("/api/teams", json=body).json()
+    other = client.post("/api/teams", json={**body, "name": "TOW"}).json()
+    renamed = client.post("/api/teams", json={**body, "id": first["id"], "name": "BSV U16", "players": [{"number": "11", "name": "Luke"}, {"number": "7", "name": ""}]})
+    assert renamed.status_code == 200 and renamed.json()["id"] == first["id"] and renamed.json()["name"] == "BSV U16"
+    teams = client.get("/api/teams").json()["teams"]
+    assert sorted(t["name"] for t in teams) == ["BSV U16", "TOW"] and len(next(t for t in teams if t["id"] == first["id"])["players"]) == 2
+    # Another team's name cannot be taken; a foreign or unknown id is not found.
+    clash = client.post("/api/teams", json={**body, "id": first["id"], "name": "tow"})
+    assert clash.status_code == 409 and clash.json() == {"error": "duplicate_team"}
+    assert client.post("/api/teams", json={**body, "id": "nope"}).status_code == 404
+    stranger = TestClient(client.app)
+    assert stranger.post("/api/teams", json={**body, "id": other["id"], "name": "Mine now"}).status_code == 404

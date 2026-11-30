@@ -2,7 +2,7 @@
 
 ## Delivery model
 
-- GitHub: https://github.com/bullemer/score67-de (private).
+- GitHub: https://github.com/bullemer/score67-de.
 - Live application: https://score67.de. `www` and HTTP redirect to the canonical HTTPS domain.
 - Branch: `main` goes directly to production after automated checks. There is no staging deployment and no manual approval gate.
 - GitHub environment: `production`, restricted to `main`.
@@ -12,7 +12,7 @@ Each push runs the API/rules suite against disposable SQLite and PostgreSQL data
 
 ## Server layout
 
-The existing server at `116.203.233.103` runs Nginx and other applications. Score67 has its own virtual host, Docker Compose project (`score67`), database volume, bridge network and loopback port (`127.0.0.1:8067`). No existing application is replaced.
+The deployment target is configured through the GitHub production environment; keep its credentials outside the repository. The host runs Nginx. Score67 has its own virtual host, Docker Compose project (`score67`), database volume, bridge network and loopback port (`127.0.0.1:8067`). No existing application is replaced.
 
 - Immutable releases: `/opt/score67/releases/<git-sha>`.
 - Current release link: `/opt/score67/current`.
@@ -66,7 +66,7 @@ Optional email sign-in sends mail over SMTP (STARTTLS). Set `SMTP_HOST`, `SMTP_P
 
 Production contains the football increment and the v0.6 basketball pilot. Reusable teams/lineups, goal banners, QR codes and custom design templates remain future work. The latest requested controls are included: timestamp-generated board labels, tap-to-edit team names and colors, and explicit plus/minus goals with audited, nonnegative corrections. Original source documents are retained as historical requirements; these later instructions supersede their conflicting creation/design details.
 
-The device dashboard adds historical results, future-game preparation, archive/restore/delete, visible back navigation and browser-local global defaults. Creation throttling is disabled by default for testing (`SCOREBOARD_CREATE_LIMIT=0`). A positive hourly count can be configured when needed; PIN attempt throttling remains active.
+The device dashboard adds historical results, future-game preparation, archive/restore/delete, visible back navigation and browser-local global defaults. Creation throttling is on in production (`SCOREBOARD_CREATE_LIMIT`, 30 per address and hour in `deploy/compose.yaml`; override it in `shared/.env`, `0` = off). Viewer connections are capped per address (`WS_PER_IP_LIMIT`, default 300). PIN attempt throttling remains active. Failing maintenance jobs are written to the app log (`maintenance job … failed`).
 
 Version 0.4 adds optional per-game squads, player attribution and yellow cards using the existing match/event JSON storage. The required database revision remains `0003_board_location`.
 

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -17,6 +19,9 @@ class MatchConsole extends StatefulWidget {
   final String Function(String) t;
   final String clock, period;
   final bool running, canToggleClock, canTap, canWrite, connected;
+
+  /// Football: the clock was paused during play (interruption).
+  final bool clockPaused;
 
   /// Basketball clock at 0:00: the Play button ends the period instead.
   final bool periodOver;
@@ -71,6 +76,7 @@ class MatchConsole extends StatefulWidget {
     required this.clock,
     required this.period,
     required this.running,
+    this.clockPaused = false,
     this.periodOver = false,
     this.nextPeriod,
     this.endedPeriod,
@@ -145,6 +151,20 @@ Color hexColor(String value) =>
   );
 }
 
+/// Technical and unsportsmanlike fouls of a player that still count: two of
+/// them (in any mix) send the player off.
+int technicalFouls(Map<String, dynamic> state, String team, String playerId) =>
+    (state['events'] as List? ?? [])
+        .where(
+          (e) =>
+              e['type'] == 'technical_foul' &&
+              e['team'] == team &&
+              e['cancelled'] != true &&
+              e['corrected'] != true &&
+              e['player']?['id'] == playerId,
+        )
+        .length;
+
 class MatchConsoleState extends State<MatchConsole> {
   String? pending;
   int tab = 0;
@@ -174,8 +194,13 @@ class MatchConsoleState extends State<MatchConsole> {
   void dispose() {
     hintTimer?.cancel();
     skipTimer?.cancel();
+    for (final scroll in columnScroll.values) {
+      scroll.dispose();
+    }
     super.dispose();
   }
+
+  final entryTap = Stopwatch();
 
   void showHint(String text) {
     hintTimer?.cancel();
@@ -185,6 +210,8 @@ class MatchConsoleState extends State<MatchConsole> {
       () => mounted ? setState(() => hint = null) : null,
     );
   }
+
+  final columnScroll = {'home': ScrollController(), 'away': ScrollController()};
 
   List<String> onCourt(String team) =>
       (s[team]['on_court'] as List? ?? []).cast<String>();
@@ -216,6 +243,11 @@ class MatchConsoleState extends State<MatchConsole> {
             t('console.penalty'),
             const Color(0xfff97316),
           ),
+          ConsoleAction(
+            'own_goal',
+            t('console.own_goal'),
+            const Color(0xff22c55e),
+          ),
           ConsoleAction('foul', t('console.foul'), const Color(0xffdc2626)),
           ConsoleAction(
             'free_kick',
@@ -230,6 +262,7 @@ class MatchConsoleState extends State<MatchConsole> {
           ConsoleAction('3pt', t('console.3pt'), const Color(0xfff97316)),
           ConsoleAction('foul', t('console.foul'), const Color(0xffdc2626)),
           ConsoleAction('tech', t('console.tech'), const Color(0xffdc2626)),
+          ConsoleAction('unsp', t('console.unsp'), const Color(0xffdc2626)),
           ConsoleAction('reb', t('console.reb'), const Color(0xffa855f7)),
           ConsoleAction(
             'timeout',
@@ -250,6 +283,9 @@ class MatchConsoleState extends State<MatchConsole> {
   void target(String team, String? playerId) {
     final action = pending;
     if (action == null) {
+      // A second tap right after an entry is a slip of the finger, not a
+      // substitution.
+      if (entryTap.isRunning && entryTap.elapsedMilliseconds < 700) return;
       if (playerId != null && widget.canTap) {
         // No action armed: a player tap moves them on court / to the bench.
         final court = onCourt(team);
@@ -266,6 +302,9 @@ class MatchConsoleState extends State<MatchConsole> {
       return;
     }
     setState(() => pending = null);
+    entryTap
+      ..reset()
+      ..start();
     if (action == 'subs') {
       widget.onSubstitutions(team);
     } else {
@@ -297,8 +336,41 @@ class MatchConsoleState extends State<MatchConsole> {
       setState(() => freeThrows = (team, playerId));
       return;
     }
+    warnSentOff(action, team, playerId);
     widget.onAction(action, team, playerId);
     if (action == 'penalty') setState(() => penalty = (team, playerId));
+  }
+
+  int sendingOffFouls(String team, String playerId) =>
+      technicalFouls(s, team, playerId);
+
+  /// Tells the scorer when this entry sends the player off: second yellow,
+  /// second technical/unsportsmanlike foul, fifth foul. The entry is booked
+  /// either way; what follows is the referee's business.
+  void warnSentOff(String action, String team, String? playerId) {
+    if (playerId == null) return;
+    final player = (s[team]['squad'] as List? ?? [])
+        .where((p) => p['id'] == playerId)
+        .firstOrNull;
+    if (player == null) return;
+    final number = '${player['number'] ?? ''}';
+    final name = number.isNotEmpty ? '#$number' : '${player['name']}';
+    String? key;
+    if (football) {
+      if (action == 'yellow' &&
+          (footballStats(team)[playerId]?['yellow'] ?? 0) >= 1) {
+        key = 'console.yellow_red_hint';
+      }
+    } else if ((action == 'tech' || action == 'unsp') &&
+        sendingOffFouls(team, playerId) >= 1) {
+      key = 'console.ejected';
+    } else if ((action == 'tech' ||
+            action == 'unsp' ||
+            (action == 'foul' && s['foul_mode'] != 'team')) &&
+        (stats(team, playerId)['pf'] ?? 0) == 4) {
+      key = 'console.fifth_foul';
+    }
+    if (key != null) showHint(t(key).replaceAll('{p}', name));
   }
 
   Widget deferredBar() {
@@ -552,6 +624,8 @@ class MatchConsoleState extends State<MatchConsole> {
           e['player'] == null) {
         continue;
       }
+      // An own goal is booked for the other team; it is nobody's goal here.
+      if (e['detail'] == 'own_goal') continue;
       final key = switch (e['type']) {
         'score' => 'goals',
         'yellow_card' => 'yellow',
@@ -561,6 +635,8 @@ class MatchConsoleState extends State<MatchConsole> {
       if (key == null) continue;
       final row = result.putIfAbsent(e['player']['id'], () => {});
       row[key] = (row[key] ?? 0) + 1;
+      // Second yellow: sent off, shown like a red card.
+      if (e['second_yellow'] == true) row['red'] = (row['red'] ?? 0) + 1;
     }
     return result;
   }
@@ -658,10 +734,12 @@ class MatchConsoleState extends State<MatchConsole> {
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 child: Text(
                   widget.clock,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 36,
                     fontWeight: FontWeight.w900,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                    // A paused football clock must not go unnoticed.
+                    color: widget.clockPaused ? foulTrouble : null,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
@@ -711,7 +789,7 @@ class MatchConsoleState extends State<MatchConsole> {
                 onPressed: widget.canToggleClock ? widget.onToggleClock : null,
                 child: Icon(
                   widget.running
-                      ? Icons.stop
+                      ? (football ? Icons.pause : Icons.stop)
                       : widget.periodOver
                       ? Icons.skip_next
                       : Icons.play_arrow,
@@ -803,6 +881,7 @@ class MatchConsoleState extends State<MatchConsole> {
     int fouls = 0,
     Map<String, int> football = const {},
     bool bench = false,
+    bool out = false,
     String? badge,
   }) {
     final teamColor = hexColor(s[team]['color']);
@@ -899,7 +978,7 @@ class MatchConsoleState extends State<MatchConsole> {
                           fontSize: 28,
                           fontWeight: FontWeight.w900,
                           color: foreground,
-                          decoration: fouls >= 5 || red > 0
+                          decoration: fouls >= 5 || red > 0 || out
                               ? TextDecoration.lineThrough
                               : null,
                         ),
@@ -937,37 +1016,48 @@ class MatchConsoleState extends State<MatchConsole> {
       fouls: (stats(team, p['id'])['pf'] ?? 0) as int,
       football: perPlayer[p['id']] ?? const {},
       bench: bench,
+      out: !football && sendingOffFouls(team, p['id']) >= 2,
     );
     final lineup = onCourt(team);
     return SizedBox(
       width: 84,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          // Up to six tiles share the height; longer squads scroll.
-          // Football: eleven on the pitch, so tiles keep a fixed height and scroll.
-          final height = football
+          // Tiles shrink so the whole squad fits; only what still cannot
+          // fit scrolls, and then the scrollbar shows there is more.
+          final usual = football
               ? 52.0
               : (constraints.maxHeight / 6).clamp(48.0, 120.0);
-          return ListView(
-            padding: EdgeInsets.zero,
-            children: [
-              SizedBox(
-                height: height,
-                child: tile(
-                  team,
-                  null,
-                  s[team]['short'],
-                  badge: lineup.isEmpty ? null : '${lineup.length}',
-                ),
-              ),
-              for (final p in court) SizedBox(height: height, child: player(p)),
-              if (bench.isNotEmpty) const SizedBox(height: 8),
-              for (final p in bench)
+          final units = 1 + court.length + bench.length * .75;
+          final fit = (constraints.maxHeight - (bench.isEmpty ? 0 : 8)) / units;
+          final height = math.max(36.0, math.min(usual, fit));
+          final scroll = columnScroll[team]!;
+          return Scrollbar(
+            controller: scroll,
+            thumbVisibility: true,
+            child: ListView(
+              controller: scroll,
+              padding: EdgeInsets.zero,
+              children: [
                 SizedBox(
-                  height: (height * .75).clamp(40.0, 72.0),
-                  child: player(p, bench: true),
+                  height: height,
+                  child: tile(
+                    team,
+                    null,
+                    s[team]['short'],
+                    badge: lineup.isEmpty ? null : '${lineup.length}',
+                  ),
                 ),
-            ],
+                for (final p in court)
+                  SizedBox(height: height, child: player(p)),
+                if (bench.isNotEmpty) const SizedBox(height: 8),
+                for (final p in bench)
+                  SizedBox(
+                    height: math.max(27.0, height * .75),
+                    child: player(p, bench: true),
+                  ),
+              ],
+            ),
           );
         },
       ),
@@ -1055,7 +1145,7 @@ class MatchConsoleState extends State<MatchConsole> {
           children: [
             row([actionButton(a['goal']!)]),
             row([actionButton(a['yellow']!), actionButton(a['red']!)]),
-            row([actionButton(a['penalty']!)]),
+            row([actionButton(a['penalty']!), actionButton(a['own_goal']!)]),
             row([actionButton(a['foul']!), actionButton(a['free_kick']!)]),
             row([undo]),
             row([actionButton(a['subs']!)]),
@@ -1070,7 +1160,11 @@ class MatchConsoleState extends State<MatchConsole> {
           row([actionButton(a['ft']!)]),
           row([actionButton(a['2pt']!)]),
           row([actionButton(a['3pt']!)]),
-          row([actionButton(a['foul']!), actionButton(a['tech']!)]),
+          row([
+            actionButton(a['foul']!),
+            actionButton(a['tech']!),
+            actionButton(a['unsp']!),
+          ]),
           row([actionButton(a['reb']!), actionButton(a['timeout']!)]),
           row([undo, actionButton(a['subs']!)]),
         ],

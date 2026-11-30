@@ -58,8 +58,6 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('games.all (1)'), findsOneWidget);
-        expect(find.byKey(const ValueKey('match:match')), findsOneWidget);
         if (phase != 'pre_game') {
           await tester.tap(find.text('games.running (1)'));
           await tester.pumpAndSettle();

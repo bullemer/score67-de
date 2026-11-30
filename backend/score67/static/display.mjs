@@ -11,7 +11,11 @@ const el = id => document.getElementById(id);
 const queue = new DelayedStates();
 let state, lang = preferredLanguage(), words = {}, socket, reconnect = 500;
 let serverAt = Date.now(), receivedAt = performance.now(), online = false, pollBusy = false, lastReceived = -1;
-let languageVersion = 0, logSignature = '';
+let languageVersion = 0, logSignature = '', audienceCount = null;
+function renderAudience() {
+  if (!overlay && el('watching-now')) el('watching-now').textContent =
+    (words['watching.now'] || 'Watching now: {n}').replace('{n}', audienceCount ?? '–');
+}
 // Spectator page: simple (score only) or extended (scorers / player points).
 let tickerView = 'simple';
 try { tickerView = localStorage.getItem('score67-ticker-view') || 'simple'; } catch { /* optional */ }
@@ -40,8 +44,11 @@ function node(tag, text, className) {
   if (className) n.className = className;
   return n;
 }
+// An entry keeps the player as booked; a name typed in later comes from the squad as it is now.
 function playerLabel(player) {
-  return player ? [player.number ? `#${player.number}` : '', player.name].filter(Boolean).join(' ') : '';
+  if (!player) return '';
+  const name = player.name || ['home', 'away'].flatMap(team => state[team]?.squad || []).find(p => p.id === player.id)?.name;
+  return [player.number ? `#${player.number}` : '', name].filter(Boolean).join(' ');
 }
 function renderDetails() {
   const active = (state.events || []).filter(e => !e.cancelled && !e.corrected);
@@ -62,7 +69,7 @@ function renderDetails() {
         ? `${words.score_adjust} ${e.points > 0 ? '+' : ''}${e.points}`
         : playerLabel(e.player) || words['ticker.team_goal'];
       row.append(node('span', eventTime(e, state, words), 'scorer-minute'),
-        node('span', `${who}${e.detail === 'penalty' ? ` (${words['console.penalty_short']})` : ''}`, 'scorer-name'),
+        node('span', `${who}${e.detail === 'penalty' ? ` (${words['console.penalty_short']})` : e.detail === 'own_goal' ? ` (${words['console.own_goal_short']})` : ''}`, 'scorer-name'),
         node('span', state[e.team].short, 'scorer-team'),
         node('strong', `${running.home}:${running.away}`, 'scorer-score'));
       return row;
@@ -125,11 +132,16 @@ async function setLanguage(next) {
   const translated = await translations(next);
   if (version !== languageVersion) return;
   lang = next; words = translated;
+  renderAudience();
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-i18n]').forEach(e => e.textContent = words[e.dataset.i18n]);
   if (el('language')) el('language').textContent = lang === 'de' ? 'EN' : 'DE';
 }
-await setLanguage(lang);
+// An OBS source loaded while the server restarts must not stay blank for the
+// rest of the stream: keep trying until the texts arrive.
+for (let wait = 500; ; wait = Math.min(wait * 2, 5000)) {
+  try { await setLanguage(lang); break; } catch { await new Promise(done => setTimeout(done, wait)); }
+}
 if (el('language')) el('language').onclick = () => { const next = lang === 'de' ? 'en' : 'de'; saveLanguage(next); setLanguage(next); };
 function receive(s, latency = 0) {
   if (s.server_now < lastReceived) return;
@@ -240,16 +252,18 @@ function render() {
   }
   if (!overlay && logSignature !== `${state.match_id}:${state.revision}:${lang}`) {
     logSignature = `${state.match_id}:${state.revision}:${lang}`;
-    const entries = (state.events || []).filter(e => ['score','score_adjust','red_card','yellow_card','score_correction','red_card_correction','yellow_card_correction','team_foul','team_foul_correction','timeout','timeout_correction','tennis_point','tennis_game','tennis_set','shootout_start','shootout_kick'].includes(e.type)).slice(-30).reverse();
+    const entries = (state.events || []).filter(e => ['score','score_adjust','red_card','yellow_card','score_correction','red_card_correction','yellow_card_correction','team_foul','team_foul_correction','timeout','timeout_correction','rebound','assist','free_throw_missed','two_missed','three_missed','tennis_point','tennis_game','tennis_set','shootout_start','shootout_kick'].includes(e.type)).slice(-30).reverse();
     el('match-events').hidden = entries.length === 0;
     el('event-list').replaceChildren(...entries.map(event => {
       const row = document.createElement('li');
       const player = event.player;
-      const who = player ? [player.number ? `#${player.number}` : '', player.name].filter(Boolean).join(' ') : '';
+      const who = playerLabel(player);
       const minute = eventTime(event, state, words);
       const signed = `${event.points > 0 ? '+' : ''}${event.points}`;
       const label = event.type === 'shootout_kick' ? words[event.scored ? 'shootout.kick_scored' : 'shootout.kick_missed']
         : event.type === 'score_adjust' ? `${words.score_adjust} ${signed}`
+        : event.second_yellow ? words['console.yellow_red_short']
+        : event.detail === 'own_goal' ? `${words[event.type]} (${words['console.own_goal_short']})`
         : state.sport === 'basketball' && event.type.startsWith('score') ? signed : (words[event.type] || words[`tennis.${event.type.replace('tennis_', 'add_')}`] || event.type);
       row.textContent = [minute, label, state[event.team].name, who, event.cancelled ? words.cancelled : event.corrected ? words['event.corrected'] : ''].filter(Boolean).join(' · ');
       if (event.cancelled || event.corrected) row.className = 'cancelled';
@@ -303,3 +317,27 @@ function connect() {
 await poll(); if (!historyMatch) connect();
 setInterval(() => { if (historyMatch || socket?.readyState !== WebSocket.OPEN) poll(); }, 2000);
 setInterval(poll, 15000);
+
+// Only visible spectator pages register presence; OBS and LED feeds never do.
+let audienceBusy = false;
+async function refreshAudience() {
+  if (overlay || document.hidden || audienceBusy) return;
+  audienceBusy = true;
+  try {
+    const response = await fetch(`/api/s/${encodeURIComponent(slug)}/audience`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return;
+    const data = await response.json();
+    audienceCount = data.watching_now;
+    renderAudience();
+  } catch { audienceCount = null; renderAudience(); }
+  finally { audienceBusy = false; }
+}
+if (!overlay) {
+  refreshAudience();
+  setInterval(refreshAudience, 20000);
+  document.addEventListener('visibilitychange', refreshAudience);
+  window.addEventListener('pageshow', refreshAudience);
+}

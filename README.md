@@ -1,20 +1,37 @@
-# Score67
+# Score67 — Live Sports Scoreboard & OBS Overlays
 
-A small, self-hosted scoreboard for sports streams. This checkout contains the **football, basketball and tennis scoreboards**, deployed directly from `main`; it is not the complete specification.
+Control a live scoreboard from your phone, share the score with spectators, and add an overlay to your sports stream. Score67 supports **football (soccer), basketball, and tennis**, with German and English interfaces.
 
-Original requirements remain unchanged in `Spezifikation Scoreboard für Sport-Livestreams.md` and `Score67-Designs-und-Vorlagen.docx`.
+**[Try Score67](https://score67.de)** · [Features](https://score67.de/features) · [Guides](https://score67.de/anzeigetafel/led-bauanleitung) · [Report a bug or suggest a feature](https://github.com/bullemer/score67-de/issues)
 
-- [Critical assessment and decisions](docs/PROJECT-ANALYSIS.md)
-- [Implementation stages and acceptance checklist](docs/IMPLEMENTATION-PLAN.md)
-- [API and implementation notes](docs/ARCHITECTURE.md)
-- [Production deployment, certificates and backups](docs/PRODUCTION.md)
+## For clubs, teams, and livestreamers
+
+- **Phone-based controls:** update scores, periods, clocks, fouls, and player statistics from a browser.
+- **Live score links:** let fans follow your football, basketball, or tennis match without an account, with spectator chat and a live viewer count.
+- **OBS Studio overlays:** add the scoreboard to a livestream as a browser source.
+- **LED scoreboards:** connect an ESP32-based LED matrix for a courtside or pitchside display.
+- **Game management:** prepare teams and lineups, keep completed results, and recover cancelled games from Trash.
+- **Self-hosting:** run the Python FastAPI backend and Flutter web controller on your own infrastructure.
+
+![Score67 basketball controller with score, clock, players and game controls](backend/score67/static/guides/bb-console.webp)
+
+## Explore the project
+
+- [Architecture and API notes](docs/ARCHITECTURE.md)
+- [Deployment, certificates, and backups](docs/PRODUCTION.md)
+- [LED display firmware](firmware/README.md)
+- [Implementation plan](docs/IMPLEMENTATION-PLAN.md)
+- [Project analysis](docs/PROJECT-ANALYSIS.md)
+
+For bugs, include the sport, browser/device, steps to reproduce, and the version shown in Score67. For ideas, describe the match-day problem you want to solve. Never post scoreboard PINs, device tokens, or other credentials in public issues.
 
 ## Run locally
 
 Requires Python 3.11+, uv, and Flutter (built with Flutter 3.38.9 / Dart 3.10.8). Node 22 is used only for display unit tests.
 
 ```bash
-cd /home/carsten/DEVPROJECTS/score67-de
+git clone https://github.com/bullemer/score67-de.git
+cd score67-de
 python scripts/stamp_release.py
 cd control
 flutter pub get
@@ -42,6 +59,11 @@ The development database is `backend/data/score67.db` when started from `backend
 - Revision checks, idempotent command retries, persistent event records and reconnecting live state.
 - Taps never wait for each other: points, fouls, rebounds, timeouts and cards are queued, shown immediately and sent in order. Without a connection they stay on the device (also across reloads) and are sent automatically with their original command IDs, so nothing is counted twice. Clock, period and settings changes still require a live connection. The controller keeps the phone screen awake where the browser supports it.
 - Small, large, hidden, left/right and automatic break/final views; configurable broadcast delay.
+- **Cancel game** in the controller’s Period tab moves an unfinished game straight to Trash after confirmation, without recording a final result; it remains restorable for 30 days. Tennis offers the same action in Settings.
+- Each device may use one unfinished scoreboard at a time, including games not yet started. End the current game or move it to trash before creating, claiming or activating another. Finished/archived boards remain unlimited. Older devices with multiple unfinished boards keep their data, with one controller shortcut shown at a time outside the controller itself.
+- The controller and viewer menus include **Update app**, which checks the latest release, clears only Flutter application caches, and returns to the same page. Sign-in, preferences and queued scores are retained; the controller refuses an update while score changes are pending.
+- Watching now in the controller’s Chat tab and on the spectator scoreboard: anonymous browser heartbeats every 20 seconds, deduplicated across tabs, expiring after 65 seconds. Controller browsers, hidden tabs, OBS overlays and LED feeds do not register viewers. Counts are per scoreboard, held in memory by the single server worker and reset on restart. They do not measure external video-stream audiences.
+- Shared scoreboard chat: spectators open Chat above the scoreboard; controllers use the Chat tab. The latest 100 messages persist across restarts. No display name is required or shown. Messages show live relative timestamps (seconds, minutes, hours or days ago); controller badges are assigned by the server. Controllers can delete messages. Messages are plain text (500 characters), with browser and network rate limits. Private scoreboards restrict chat to authorized viewers. Deployments must run Alembic migration `0020_chat` before starting the updated server.
 - Shared German and English JSON translations.
 - Email sign-in (optional, no password): "Meine Scoreboards" sends a single-use link (30 min). Signing in links the boards this browser controls to the address; on any other signed-in device those boards appear and can be controlled without the PIN. Boards created while signed in are linked at once. The PIN screen offers the same sign-in ("PIN vergessen"), and game settings show/link/unlink the email (unlinking notifies the owner). Hidden until SMTP is configured: `SMTP_HOST`, `SMTP_PORT` (587, STARTTLS), `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` in the server's runtime `.env`; `MAIL_LOG=true` prints mails locally.
 - Auto end: games that were started but never ended are ended automatically once twice their planned playing time has passed since kickoff (at least 3 h, so a 2×45 football game ends 180 min after kickoff) and nothing was entered for 15 min. The clock freezes at the end of the regular period. Thresholds: `AUTO_END_FACTOR`, `AUTO_END_MIN_MINUTES`, `AUTO_END_QUIET_MINUTES`.
@@ -59,7 +81,7 @@ The landing page shows the headline and the three entry points (Create scoreboar
 
 The forum (`backend/score67/forum.py`, table `forum_post`, migration `0011_forum`) has topics and replies. Posting needs a confirmed email: without an account the post stays unpublished and a six-digit code is mailed (30 min, 5 attempts, 5 codes per address and hour, 20 posts per IP and hour, a hidden honeypot field). Entering the code publishes the post and signs the browser in (the same account session as the email sign-in), so later posts publish at once. Addresses are stored but never returned by the API; names, titles and texts are rendered as plain text. Unconfirmed posts are dropped after a day. With `FORUM_MODERATOR_EMAIL` set, every published post is mailed there with a one-click link to `/forum/moderate/<id>` (hide / show again; the key is only in that mail). Posting requires SMTP like the sign-in; without it the forum is read-only and says so.
 
-The five-scoreboards-per-hour creation cap is disabled during testing. `SCOREBOARD_CREATE_LIMIT=0` (default) keeps it off; a positive value enables an hourly IP limit later. PIN protection remains enabled.
+New scoreboards are limited per IP address and hour by `SCOREBOARD_CREATE_LIMIT` (production: 30, set in `deploy/compose.yaml`; `0`, the default without the variable, switches the limit off). `WS_PER_IP_LIMIT` (default 300) caps open viewer connections per address. PIN protection remains enabled.
 
 ## Basketball pilot (v0.7)
 

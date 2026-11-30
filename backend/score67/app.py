@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import re
 import os
 from pathlib import Path
@@ -20,10 +21,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
+from .audience import Audience
 from . import display_feed, firmware, fixtures, forum, guides, led_messages, mail, preview, seo
-from .db import Account, AccountSession, Admin, Asset, Device, DeviceToken, LoginToken, Board, Display, DisplayAdmin, Match, MatchEvent, RateLimit, Receipt, database
+from .db import ChatMessage, Account, AccountSession, Admin, Asset, Device, DeviceToken, LoginToken, Board, Display, DisplayAdmin, Match, MatchEvent, RateLimit, Receipt, SavedTeam, database
 from .domain import FOOTBALL, BASKETBALL, TENNIS, RuleError, apply, period_ms, initial_state, normalize_clock, foul_mode, BASKETBALL_STATS, player_statistics, SHORT_MAX, FOOTBALL_EVENTS, shootout_summary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +34,9 @@ RELEASE = json.loads((ROOT / "shared/release.json").read_text())
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+log = logging.getLogger("score67")
 
 
 def hash_pin(pin, salt=None):
@@ -181,6 +186,7 @@ class CreateBoard(StrictModel):
     tennis_best_of: Literal[3, 5] = 3
     tennis_mode: Literal["simple", "detailed"] = "detailed"
     tennis_final_tiebreak: Literal[7, 10] = 7
+    tennis_deciding: Literal["set", "match_tiebreak"] = "set"
     language: Literal["de", "en"] = "de"
     description: str | None = Field(default=None, max_length=300)
     creator: str | None = Field(default=None, max_length=40)
@@ -236,6 +242,7 @@ class CreateMatch(StrictModel):
     tennis_best_of: Literal[3, 5] = 3
     tennis_mode: Literal["simple", "detailed"] = "detailed"
     tennis_final_tiebreak: Literal[7, 10] = 7
+    tennis_deciding: Literal["set", "match_tiebreak"] = "set"
     command_id: UUID
     home: str = Field(default="Home", min_length=1, max_length=60)
     away: str = Field(default="Guest", min_length=1, max_length=60)
@@ -252,6 +259,21 @@ class CreateMatch(StrictModel):
 class Claim(StrictModel):
     pin: str = Field(pattern=r"^\d{6}$")
     label: str = Field(default="Browser", min_length=1, max_length=60)
+
+
+class SavedPlayer(StrictModel):
+    number: str = Field(default="", pattern=r"^[0-9]{0,3}$")
+    name: str = Field(default="", max_length=60)
+
+
+class SavedTeamBody(StrictModel):
+    # With an id the team is edited in place (the Team Editor), also renamed.
+    id: str | None = Field(default=None, max_length=36)
+    sport: Literal["football", "basketball"]
+    name: str = Field(min_length=1, max_length=60)
+    short: str = Field(min_length=1, max_length=SHORT_MAX)
+    color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
+    players: list[SavedPlayer] = Field(max_length=40)
 
 
 class DeviceJoin(StrictModel):
@@ -305,6 +327,8 @@ class Command(StrictModel):
 
 COUNTED_EVENTS = ("score", "red_card", "yellow_card", "team_foul", "timeout", "personal_foul", "technical_foul") + BASKETBALL_STATS + FOOTBALL_EVENTS
 PRIVATE_EVENTS = ("personal_foul", "technical_foul", "assign_foul_player", "lineup") + FOOTBALL_EVENTS
+# Shown to spectators in the extended ticker; steals, blocks and turnovers stay with the controllers.
+PUBLIC_STATS = ("rebound", "assist", "free_throw_missed", "two_missed", "three_missed")
 CORRECTION_EVENTS = tuple(f"{kind}_correction" for kind in COUNTED_EVENTS)
 
 
@@ -451,9 +475,15 @@ def available_events(events):
     return available
 
 
-def create_app(db_url=None, secure_cookies=None):
+def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     secure = secure_cookies if secure_cookies is not None else os.getenv("COOKIE_SECURE", "true").lower() == "true"
     lock = threading.RLock()
+    audience = Audience()
+    # Open viewer sockets per address. Each one polls the database, so a single
+    # client must not be able to open them without end. Generous: a whole hall
+    # on one Wi-Fi shares an address.
+    sockets, socket_limit = {}, int(os.getenv("WS_PER_IP_LIMIT", "300"))
+    previews, preview_lock = {}, threading.Lock()  # rendered link-preview images, newest last
 
     @asynccontextmanager
     async def lifespan(app):
@@ -461,18 +491,22 @@ def create_app(db_url=None, secure_cookies=None):
         app.state.sessions = sessions
 
         def clean():
-            with lock, sessions() as db:
-                finish_overdue_matches(db)
-                release_idle_displays(db)
-                return clean_matches(db)
+            # Each job on its own: one bad row must not silently switch off the
+            # others (auto end, panel release, trash) for good.
+            for job in (finish_overdue_matches, release_idle_displays, clean_matches):
+                try:
+                    with lock, sessions() as db:
+                        job(db)
+                except Exception:  # noqa: BLE001 - the cleaner must never stop the app
+                    log.exception("maintenance job %s failed", job.__name__)
 
         async def cleaner():
             interval = float(os.getenv("TRASH_INTERVAL_SECONDS", 600))
             while interval > 0:
                 try:
                     await asyncio.to_thread(clean)
-                except Exception:  # noqa: BLE001 - the cleaner must never stop the app
-                    pass
+                except Exception:  # noqa: BLE001
+                    log.exception("maintenance run failed")
                 await asyncio.sleep(interval)
 
         task = asyncio.create_task(cleaner())
@@ -525,6 +559,10 @@ def create_app(db_url=None, secure_cookies=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin" if request.url.path == "/location-picker" else "no-referrer"
         if request.url.path.startswith("/api/") or request.url.path.endswith("/control") or request.url.path in ("/", "/new", "/dashboard", "/login", "/settings"):
+            response.headers["Cache-Control"] = "no-store"
+        if request.url.path.startswith(("/app/", "/static/", "/i18n/")):
+            response.headers["Cache-Control"] = "no-cache"
+        if request.url.path == "/update":
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -638,6 +676,27 @@ def create_app(db_url=None, secure_cookies=None):
         admin.last_seen_at = time.time()
         return admin
 
+    def unfinished_device_boards(db, request):
+        slugs = device_slugs(db, request)
+        if not slugs:
+            return []
+        rows = db.scalars(select(Board).join(Match, Board.active_match == Match.id).where(
+            Board.slug.in_(slugs), Match.deleted_at.is_(None), Match.trashed_at.is_(None),
+            Match.archived_at.is_(None), Match.state["phase"].as_string() != "finished")
+            .order_by(Match.touched_at.desc(), Match.created_at.desc(), Board.slug)).all()
+        result = []
+        for b in rows:
+            try:
+                authorize(db, b.slug, request)
+                result.append(b)
+            except HTTPException:
+                pass
+        return result
+
+    def require_free_device(db, request, allowed_slug=None):
+        if single_active_board and any(b.slug != allowed_slug for b in unfinished_device_boards(db, request)):
+            raise HTTPException(409, "active_scoreboard_exists")
+
     def viewer_allowed(db, b, cookies, key):
         """Public boards are open; private ones only to controllers and OBS (overlay key)."""
         if not b.private or (key and b.overlay_key and hmac.compare_digest(key, b.overlay_key)):
@@ -699,6 +758,9 @@ def create_app(db_url=None, secure_cookies=None):
                 and e.payload["type"] in (f"{color}_card", f"{color}_card_correction")) for color in ("red", "yellow")}
         available = available_events(events)
         for team in ("home", "away"):
+            # A second yellow sends the player off: it shows as a red card too.
+            s[team]["counters"]["red_cards"] += sum(1 for e in available if e.payload["type"] == "yellow_card"
+                                                    and e.payload.get("second_yellow") and e.payload.get("team") == team)
             s[team]["counters"].update(
                 team_fouls=sum(1 for e in available if (e.payload["type"] == "team_foul" or (e.payload["type"] in ("personal_foul", "technical_foul") and e.payload.get("counts_team"))) and e.payload.get("team") == team
                                and min(e.payload["period"], s["period_count"]) == min(s["period"], s["period_count"])),
@@ -753,7 +815,8 @@ def create_app(db_url=None, secure_cookies=None):
             for team in ("home", "away"):
                 s[team].pop("foul_players", None)
             s["events"] = [e for e in s["events"] if e["type"].removesuffix("_correction") not in PRIVATE_EVENTS
-                           and e["type"].removesuffix("_correction") not in BASKETBALL_STATS]
+                           and (e["type"].removesuffix("_correction") not in BASKETBALL_STATS
+                                or e["type"].removesuffix("_correction") in PUBLIC_STATS)]
             for team in ("home", "away"):
                 s[team].pop("on_court", None)
         return s
@@ -763,6 +826,10 @@ def create_app(db_url=None, secure_cookies=None):
         with app.state.sessions() as db:
             db.execute(select(1))
         return {"status": "ok", "release": os.getenv("RELEASE_SHA", "development")}
+
+    @app.get("/api/release")
+    def release_info():
+        return {**RELEASE, "release": os.getenv("RELEASE_SHA", "development")}
 
     @app.get("/api/sports")
     def sports():
@@ -775,28 +842,36 @@ def create_app(db_url=None, secure_cookies=None):
 
     @app.post("/api/scoreboards", status_code=201)
     def create(body: CreateBoard, request: Request, response: Response):
-        logos = fixture_logos(body)
+        now = time.time()
         with lock, app.state.sessions() as db:
-            now = time.time()
+            require_free_device(db, request)
+            # Refused here, before anything costly (logo download, PIN hash) runs.
             key = "create:" + digest(request.client.host if request.client else "unknown")
             limit = db.get(RateLimit, key)
             create_limit = int(os.getenv("SCOREBOARD_CREATE_LIMIT", "0"))
             if create_limit > 0 and limit and limit.reset_at > now and limit.count >= create_limit:
                 raise HTTPException(429, "rate_limited")
+            if body.scheduled_at is not None and body.scheduled_at <= now * 1000:
+                raise HTTPException(422, "schedule_future")
             if not limit:
                 limit = RateLimit(key=key, count=0, reset_at=now + 3600)
                 db.add(limit)
             if limit.reset_at <= now:
                 limit.count, limit.reset_at = 0, now + 3600
-            if body.scheduled_at is not None and body.scheduled_at <= now * 1000:
-                raise HTTPException(422, "schedule_future")
             limit.count += 1
+            db.commit()
+        logos = fixture_logos(body)
+        # Hashed outside the lock: 300,000 PBKDF2 rounds would hold up every scorer.
+        pin = f"{secrets.randbelow(1000000):06d}"
+        pin_hash = hash_pin(pin)
+        with lock, app.state.sessions() as db:
+            require_free_device(db, request)
             slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
             while db.get(Board, slug):
                 slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
-            pin, match_id = f"{secrets.randbelow(1000000):06d}", str(uuid4())
+            match_id = str(uuid4())
             label = datetime.fromtimestamp(now, timezone.utc).isoformat(sep=" ", timespec="milliseconds").replace("+00:00", " UTC")
-            b = Board(slug=slug, name=label, language=body.language, pin_hash=hash_pin(pin),
+            b = Board(slug=slug, name=label, language=body.language, pin_hash=pin_hash,
                       active_match=match_id, created_at=now, location=body.location.model_dump() if body.location else None,
                       description=clean_description(body.description), creator=clean_creator(body.creator),
                       overlay_key=secrets.token_urlsafe(12),
@@ -805,7 +880,7 @@ def create_app(db_url=None, secure_cookies=None):
             b.owner_id = account.id if account else None
             db.add(b)
             db.flush()
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             db.add(Match(id=match_id, slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -968,12 +1043,21 @@ def create_app(db_url=None, secure_cookies=None):
             b = board(db, slug)
             if b.locked_until > time.time():
                 raise HTTPException(429, "pin_locked")
-            if not hmac.compare_digest(hash_pin(body.pin, b.pin_hash.split(":")[0]), b.pin_hash):
+            salt = b.pin_hash.split(":")[0]
+        attempt = hash_pin(body.pin, salt)  # outside the lock, see create()
+        with lock, app.state.sessions() as db:
+            b = board(db, slug)
+            if b.locked_until > time.time():
+                raise HTTPException(429, "pin_locked")
+            if not hmac.compare_digest(attempt, b.pin_hash):
                 b.failed_count += 1
                 if b.failed_count >= 5:
                     b.locked_until, b.failed_count = time.time() + 900, 0
                 db.commit()
                 raise HTTPException(401, "pin_invalid")
+            active = db.get(Match, b.active_match) if b.active_match else None
+            if active and active.state["phase"] != "finished":
+                require_free_device(db, request, slug)
             b.failed_count, b.locked_until = 0, 0
             grant(db, slug, request, response, body.label.strip() or "Browser")
             db.commit()
@@ -1010,9 +1094,12 @@ def create_app(db_url=None, secure_cookies=None):
     def rotate_pin(slug: str, request: Request):
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
+        pin = f"{secrets.randbelow(1000000):06d}"
+        pin_hash = hash_pin(pin)  # outside the lock, see create()
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
             b = board(db, slug)
-            pin = f"{secrets.randbelow(1000000):06d}"
-            b.pin_hash, b.failed_count, b.locked_until = hash_pin(pin), 0, 0
+            b.pin_hash, b.failed_count, b.locked_until = pin_hash, 0, 0
             db.commit()
             return {"pin": pin}
 
@@ -1149,6 +1236,88 @@ def create_app(db_url=None, secure_cookies=None):
                 pass
         return {"ok": True}
 
+    class ChatInput(BaseModel):
+        text: str = Field(min_length=1, max_length=500)
+
+    def chat_messages(db, slug):
+        rows = list(db.scalars(select(ChatMessage).where(ChatMessage.slug == slug)
+                              .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(100)))
+        return {"server_now": round(time.time() * 1000),
+                "messages": [{"id": row.id, "name": "", "text": row.text,
+                              "controller": row.controller, "created_at": round(row.created_at * 1000)}
+                             for row in reversed(rows)]}
+
+    @app.get("/api/s/{slug}/chat")
+    def read_chat(slug: str, request: Request):
+        with lock, app.state.sessions() as db:
+            public_board(db, slug, request)
+            return chat_messages(db, slug)
+
+    @app.post("/api/s/{slug}/chat", status_code=201)
+    def send_chat(slug: str, body: ChatInput, request: Request, response: Response):
+        message = body.text.strip()
+        if not message:
+            raise HTTPException(422, "invalid_request")
+        with lock, app.state.sessions() as db:
+            public_board(db, slug, request)
+            now = time.time()
+            token = request.cookies.get("score67_viewer", "")
+            if not re.fullmatch(r"[0-9a-f]{32}", token):
+                token = secrets.token_hex(16)
+                response.set_cookie("score67_viewer", token, httponly=True, secure=secure,
+                                    samesite="lax", path="/")
+            ip = request.client.host if request.client else "unknown"
+            blocked = limited(db, "chat-browser:" + digest(token), 10, 60, now)
+            blocked |= limited(db, "chat-ip:" + digest(ip), 120, 60, now)
+            if blocked:
+                db.commit()
+                raise HTTPException(429, "chat_rate_limit")
+            controller = False
+            try:
+                authorize(db, slug, request)
+                controller = True
+            except HTTPException:
+                pass
+            db.add(ChatMessage(id=str(uuid4()), slug=slug, name="", text=message,
+                               controller=controller, created_at=now))
+            db.flush()
+            # Keep a bounded recent conversation, including across restarts.
+            old = list(db.scalars(select(ChatMessage).where(ChatMessage.slug == slug)
+                                 .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).offset(100)))
+            for row in old:
+                db.delete(row)
+            db.commit()
+            return chat_messages(db, slug)
+
+    @app.delete("/api/s/{slug}/chat/{message_id}")
+    def delete_chat(slug: str, message_id: str, request: Request):
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            row = db.get(ChatMessage, message_id)
+            if not row or row.slug != slug:
+                raise HTTPException(404, "not_found")
+            db.delete(row)
+            db.commit()
+            return chat_messages(db, slug)
+
+    @app.get("/api/s/{slug}/audience")
+    @app.post("/api/s/{slug}/audience")
+    def watching_now(slug: str, request: Request, response: Response):
+        with lock, app.state.sessions() as db:
+            b = public_board(db, slug, request)
+            viewer = None
+            # Controller browsers can read the count but never add themselves.
+            controller = cookie_admin(db, slug, request.cookies)
+            account = current_account(db, request.cookies) if b.owner_id else None
+            if request.method == "POST" and not controller and not (account and account.id == b.owner_id):
+                token = request.cookies.get("score67_viewer", "")
+                if not re.fullmatch(r"[0-9a-f]{32}", token):
+                    token = secrets.token_hex(16)
+                    response.set_cookie("score67_viewer", token, httponly=True, secure=secure,
+                                        samesite="lax", path="/")
+                viewer = digest(token)
+            return {"watching_now": audience.count(slug, viewer)}
+
     @app.get("/api/s/{slug}/state")
     def current_state(slug: str, request: Request):
         with lock, app.state.sessions() as db:
@@ -1192,10 +1361,13 @@ def create_app(db_url=None, secure_cookies=None):
 
     @app.get("/api/s/{slug}/control-state")
     @app.get("/api/s/{slug}/matches/{match_id}/control-state")
-    def control_state(slug: str, request: Request, match_id: str | None = None):
+    def control_state(slug: str, request: Request, response: Response, match_id: str | None = None):
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
             result = state(db, board(db, slug), match_id, private=True)
+            if single_active_board and slug not in device_slugs(db, request) and result["phase"] not in ("finished", "no_match"):
+                require_free_device(db, request, slug)
+                grant(db, slug, request, response, "Browser")
             db.commit()
             return result
 
@@ -1235,6 +1407,84 @@ def create_app(db_url=None, secure_cookies=None):
                     "account": {"email": account.email} if account else None,
                     "device": {"browsers": browsers}}
 
+    @app.get("/api/active-games")
+    def active_games(request: Request, response: Response):
+        with lock, app.state.sessions() as db:
+            adopt_legacy(db, request, response)
+            games = []
+            for b in unfinished_device_boards(db, request)[:1]:
+                g = state(db, b)
+                games.append({"slug": b.slug, "home": g["home"]["name"], "away": g["away"]["name"]})
+            db.commit()
+            return {"games": games}
+
+    def my_saved_teams(db, request):
+        device_id = device_of(db, request)
+        account = current_account(db, request.cookies)
+        owners = [*([SavedTeam.device_id == device_id] if device_id else []),
+                  *([SavedTeam.account_id == account.id] if account else [])]
+        return list(db.scalars(select(SavedTeam).where(or_(*owners)))) if owners else []
+
+    def saved_team_info(team):
+        return {"id": team.id, "sport": team.sport, "name": team.name, "short": team.short,
+                "color": team.color, "players": team.players}
+
+    @app.get("/api/teams")
+    def list_saved_teams(request: Request, sport: str | None = None):
+        with lock, app.state.sessions() as db:
+            teams = [team for team in my_saved_teams(db, request) if not sport or team.sport == sport]
+            return {"teams": [saved_team_info(team) for team in sorted(teams, key=lambda team: team.name.lower())]}
+
+    @app.post("/api/teams")
+    def save_team(body: SavedTeamBody, request: Request, response: Response):
+        """Same name and sport replaces the earlier version."""
+        players = [{"number": str(int(p.number)) if p.number else "", "name": p.name.strip()} for p in body.players]
+        players = [p for p in players if p["number"] or p["name"]]
+        numbers = [p["number"] for p in players if p["number"]]
+        if len(numbers) != len(set(numbers)):
+            raise HTTPException(400, "duplicate_player")
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(400, "invalid_value")
+        with lock, app.state.sessions() as db:
+            now = time.time()
+            if limited(db, "teams:" + digest(request.client.host if request.client else "unknown"), 120, 3600, now):
+                db.commit()
+                raise HTTPException(429, "rate_limited")
+            device_id = ensure_device(db, request, response)
+            account = current_account(db, request.cookies)
+            mine = my_saved_teams(db, request)
+            same_name = next((t for t in mine if t.sport == body.sport and t.name.lower() == name.lower()), None)
+            if body.id:
+                team = next((t for t in mine if t.id == body.id), None)
+                if not team:
+                    raise HTTPException(404, "not_found")
+                if same_name and same_name.id != team.id:
+                    raise HTTPException(409, "duplicate_team")
+                team.sport = body.sport
+            else:
+                team = same_name
+            if not team:
+                if len(mine) >= 100:
+                    raise HTTPException(409, "teams_limit")
+                team = SavedTeam(id=str(uuid4()), sport=body.sport)
+                db.add(team)
+            team.device_id, team.account_id = device_id, account.id if account else team.account_id
+            team.name, team.short, team.color = name, body.short.strip().upper(), body.color.lower()
+            team.players, team.updated_at = players, now
+            db.commit()
+            return saved_team_info(team)
+
+    @app.delete("/api/teams/{team_id}")
+    def delete_saved_team(team_id: str, request: Request):
+        with lock, app.state.sessions() as db:
+            team = next((t for t in my_saved_teams(db, request) if t.id == team_id), None)
+            if not team:
+                raise HTTPException(404, "not_found")
+            db.delete(team)
+            db.commit()
+            return {"ok": True}
+
     @app.post("/api/device/link")
     def device_link(request: Request, response: Response):
         """A link that connects another browser to this one: both then show the
@@ -1262,6 +1512,8 @@ def create_app(db_url=None, secure_cookies=None):
                     admin.device_id = target.id
                 for row in db.scalars(select(DeviceToken).where(DeviceToken.device_id == own)):
                     row.device_id = target.id
+                for team in db.scalars(select(SavedTeam).where(SavedTeam.device_id == own)):
+                    team.device_id = target.id
                 db.flush()
                 db.delete(db.get(Device, own))
             elif not own:
@@ -1353,7 +1605,7 @@ def create_app(db_url=None, secure_cookies=None):
                 raise HTTPException(422, "schedule_future")
             if not body.home.strip() or not body.away.strip():
                 raise HTTPException(422, "invalid_value")
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             m = Match(id=str(uuid4()), slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -1384,6 +1636,7 @@ def create_app(db_url=None, secure_cookies=None):
                 if receipt.fingerprint != fingerprint:
                     raise HTTPException(409, "command_reused")
                 return state(db, b, private=True)
+            previous_phase = m.state["phase"]
             management = body.action in ("activate", "archive", "restore", "delete", "schedule", "trash")
             if m.deleted_at:
                 raise HTTPException(410, "match_deleted")
@@ -1395,14 +1648,16 @@ def create_app(db_url=None, secure_cookies=None):
                     if body.data.get("expected_active_match", b.active_match) != b.active_match:
                         raise HTTPException(409, "state_changed")
                     current = db.get(Match, b.active_match) if b.active_match else None
-                    if current and current.id != m.id and current.state["phase"] in ("period_running", "break", "shootout"):
+                    if current and current.id != m.id and current.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
                         raise HTTPException(409, "finish_first")
                     if m.archived_at or m.trashed_at:
                         raise HTTPException(409, "restore_first")
+                    if m.state["phase"] != "finished":
+                        require_free_device(db, request, slug)
                     b.active_match = m.id
                     m.touched_at = time.time()
                 elif body.action in ("archive", "delete"):
-                    if body.action == "archive" and m.state["phase"] in ("period_running", "break", "shootout"):
+                    if body.action == "archive" and m.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
                         raise HTTPException(409, "finish_first")
                     if body.action == "archive":
                         m.archived_at = time.time()
@@ -1427,18 +1682,19 @@ def create_app(db_url=None, secure_cookies=None):
                     m.scheduled_at = value / 1000 if value else None
                     m.touched_at = time.time()
             elif body.action == "new_match":
+                require_free_device(db, request, slug)
                 if m.state["phase"] != "finished":
                     raise HTTPException(409, "finish_first")
                 # A rematch never replaces a game that is running on this board.
                 active = db.get(Match, b.active_match) if b.active_match and b.active_match != m.id else None
-                if active and active.state["phase"] in ("period_running", "break", "shootout"):
+                if active and active.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
                     raise HTTPException(409, "game_running")
                 new = Match(id=str(uuid4()), slug=slug,
                             state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size")))
                 if m.state["sport"] == "tennis":
                     from .tennis import initial
                     t = m.state["tennis"]
-                    new.state["tennis"] = initial(t["category"], t["best_of"], t["mode"], t["final_tiebreak"])
+                    new.state["tennis"] = initial(t["category"], t["best_of"], t["mode"], t["final_tiebreak"], t.get("deciding", "set"))
                     new.state["period_count"] = t["best_of"]
                 new.state["team_fouls_enabled"] = m.state.get("team_fouls_enabled", False)
                 new.state["foul_mode"] = foul_mode(m.state)
@@ -1449,6 +1705,8 @@ def create_app(db_url=None, secure_cookies=None):
                 db.add(new)
                 b.active_match = new.id
             elif body.action == "undo":
+                if m.state["phase"] == "finished":
+                    require_free_device(db, request, slug)
                 last = db.scalar(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
                                  .order_by(MatchEvent.id.desc()).limit(1))
                 if not last or body.data.get("event_id") != last.id:
@@ -1463,6 +1721,10 @@ def create_app(db_url=None, secure_cookies=None):
                     updated = deepcopy(m.state)
                     updated.update(last.before)
                     m.state = updated
+                    if last.payload["type"] == "game_end":
+                        # A reopened game counts as just used: the automatic end
+                        # must not close it again a few minutes later.
+                        m.touched_at = time.time()
                 last.cancelled = True
             else:
                 target = None
@@ -1494,6 +1756,20 @@ def create_app(db_url=None, secure_cookies=None):
                     if current["home"]["score"] != current["away"]["score"]:
                         raise HTTPException(422, "invalid_transition")
                 data = dict(body.data)
+                if body.action == "yellow_card":
+                    # Second yellow for the same player = yellow-red. Decided here,
+                    # from the entries that still count, never by the client.
+                    shown = [e for e in available_events(db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id).order_by(MatchEvent.id)).all())
+                             if e.payload["type"] == "yellow_card" and e.payload.get("team") == data.get("team")]
+                    data["second"] = data.get("player_id") is not None and any(
+                        (e.payload.get("player") or {}).get("id") == data["player_id"] for e in shown)
+                if body.action == "period_set":
+                    # Back into a period: its clock continues where that period stopped.
+                    data = {"period": body.data.get("period"), "resume_ms": 0}
+                    for event in db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
+                                            .order_by(MatchEvent.id)):
+                        if event.payload["type"] in ("period_end", "game_end") and event.payload.get("period") == data["period"]:
+                            data["resume_ms"] = min(event.payload.get("clock_ms") or 0, m.state["period_length_min"] * 60000)
                 if correcting and body.action == "score_correction":
                     if "points" in data and (isinstance(data["points"], bool) or data["points"] != -target.payload["points"]):
                         raise HTTPException(422, "invalid_score")
@@ -1524,6 +1800,8 @@ def create_app(db_url=None, secure_cookies=None):
                         # Ended by the result, not because the game was forgotten.
                         final["decided"] = True
                         db.add(MatchEvent(match_id=m.id, admin_id=admin.id, payload=final, before=before_end))
+            if previous_phase == "finished" and m.state["phase"] != "finished":
+                require_free_device(db, request, slug)
             m.revision += 1
             db.add(Receipt(id=key, fingerprint=fingerprint))
             db.commit()
@@ -1537,8 +1815,13 @@ def create_app(db_url=None, secure_cookies=None):
             if not b or not viewer_allowed(db, b, ws.cookies, key):
                 await ws.close(code=1008)
                 return
+        address = ws.client.host if ws.client else "unknown"
+        if socket_limit > 0 and sockets.get(address, 0) >= socket_limit:
+            await ws.close(code=1013)  # The pages fall back to polling.
+            return
+        sockets[address] = sockets.get(address, 0) + 1
         await ws.accept()
-        signature = None
+        signature, pinged = None, 0.0
         try:
             while True:
                 with lock, app.state.sessions() as db:
@@ -1556,7 +1839,9 @@ def create_app(db_url=None, secure_cookies=None):
                     signature = current
                 try:
                     message = await asyncio.wait_for(ws.receive_text(), timeout=0.25)
-                    if message == "ping":
+                    # At most one full state per second on request.
+                    if message == "ping" and time.monotonic() - pinged >= 1:
+                        pinged = time.monotonic()
                         with lock, app.state.sessions() as db:
                             s = state(db, board(db, slug))
                         await ws.send_json(s)
@@ -1564,6 +1849,10 @@ def create_app(db_url=None, secure_cookies=None):
                     pass
         except (WebSocketDisconnect, RuntimeError):
             pass
+        finally:
+            sockets[address] -= 1
+            if sockets[address] <= 0:
+                del sockets[address]
 
     # --- Anzeigetafeln (Score67 LED panels) --------------------------------
     # A panel registers itself with a device key and shows a code; the browser
@@ -1678,9 +1967,9 @@ def create_app(db_url=None, secure_cookies=None):
             d.token_hash, d.last_seen_at = digest(token), now
             if body.fw:
                 d.fw_version = body.fw[:20]
+            # A claimed panel keeps its code too: re-registering (a reconnect on
+            # weak Wi-Fi) must not invalidate the code someone is just typing.
             code = None if claimed(db, d) else claim_code(db, d, now)
-            if code is None:
-                d.pairing_code = d.pairing_expires_at = None
             db.commit()
             return {"display_id": d.id, "name": d.name, "token": token, "code": code}
 
@@ -1950,10 +2239,18 @@ def create_app(db_url=None, secure_cookies=None):
             context["og"] = {"title": words[f"seo.{key}.title"], "description": words.get(f"seo.{key}.description"),
                              "language": language}
         title = title or (context.get("og") or {}).get("title")
-        response = HTMLResponse(seo.fill(templates.get_template(name).render(context), language, title))
+        html = seo.fill(templates.get_template(name).render(context), language, title)
+        if not context.get("overlay") and name not in ("location-picker.html", "update.html"):
+            html = html.replace("</head>", '<link rel="stylesheet" href="/static/active-games.css"></head>')
+            html = html.replace("</body>", '<script type="module" src="/static/active-games.mjs"></script></body>')
+        response = HTMLResponse(html)
         if not index:
             response.headers["X-Robots-Tag"] = "noindex"
         return response
+
+    @app.get("/update", response_class=HTMLResponse)
+    def update_page(request: Request):
+        return page(request, "update.html", index=False)
 
     @app.get("/", response_class=HTMLResponse)
     def landing(request: Request):
@@ -2084,21 +2381,33 @@ def create_app(db_url=None, secure_cookies=None):
             b = board(db, slug)
             language = language or b.language
             if not viewer_allowed(db, b, request.cookies, request.query_params.get("k")):
-                data = preview.render(None, language)
+                s, key = None, language
             else:
                 s = preview_state(db, b, request)
+                # Kept as long as browsers keep it (the image shows the day and state).
+                key = (slug, s.get("match_id"), s["revision"], language, int(time.time() // 300))
+            # Drawing takes about 50 ms of CPU: once per score, not per request.
+            data = previews.get(key)
+            if data is None:
                 def logo(path):
                     asset = db.get(Asset, path.removeprefix("/media/").removesuffix(".png"))
                     return asset.data if asset and asset.slug == b.slug else None
-                data = preview.render(s, language, logo)
+                data = remember_preview(key, preview.render(s, language, logo))
         # Short cache: the URL carries the revision, so a new score is a new image.
         return Response(data, media_type="image/png", headers={"Cache-Control": "public, max-age=300"})
+
+    def remember_preview(key, data):
+        with preview_lock:
+            previews[key] = data
+            while len(previews) > 200:
+                previews.pop(next(iter(previews)))
+        return data
 
     @app.get("/preview.png")
     def site_preview(request: Request):
         language = request.query_params.get("lang") if request.query_params.get("lang") in ("de", "en") else "de"
-        return Response(preview.render(None, language), media_type="image/png",
-                        headers={"Cache-Control": "public, max-age=86400"})
+        data = previews.get(language) or remember_preview(language, preview.render(None, language))
+        return Response(data, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/new")
     @app.get("/login")
