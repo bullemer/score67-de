@@ -31,6 +31,7 @@ import 'location_frame.dart';
 import 'box_score.dart';
 import 'led_display.dart';
 import 'command_queue.dart';
+import 'tournament.dart';
 import 'package:web/web.dart' as web;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -74,6 +75,9 @@ class _Score67State extends State<Score67> {
   String? activeDeviceSlug;
   String lang = 'en', slug = '', error = '';
   bool dashboardPage = false, loginPage = false, appSettingsPage = false;
+  // /tournament/new and /s/<slug>/tournament (tournament.dart).
+  bool tournamentNewPage = false;
+  String tournamentSlug = '';
   String loginToken = '';
   String? deviceConnectCode;
 
@@ -252,6 +256,7 @@ class _Score67State extends State<Score67> {
     dashboardPage = url.path == '/dashboard';
     appSettingsPage = url.path == '/settings';
     loginPage = url.path == '/login';
+    tournamentNewPage = url.path == '/tournament/new';
     loginToken = Uri.splitQueryString(url.fragment)['t'] ?? '';
     if (dashboardPage && url.fragment.startsWith('connect=')) {
       deviceConnectCode = connectCode(url.fragment);
@@ -281,6 +286,11 @@ class _Score67State extends State<Score67> {
         segments[0] == 's' &&
         segments[2] == 'control') {
       slug = segments[1];
+    }
+    if (segments.length == 3 &&
+        segments[0] == 's' &&
+        segments[2] == 'tournament') {
+      tournamentSlug = segments[1];
     }
     String? saved;
     try {
@@ -4625,6 +4635,8 @@ class _Score67State extends State<Score67> {
         // Other controls live in the console tabs (Team, Sharing, LED) and
         // the 🏁 button; settings get a full page, easier in portrait.
         for (final entry in [
+          if (state['tournament'] == true)
+            ('tournament', Icons.emoji_events_outlined, t('tournament.title')),
           if (basketball && admin)
             (
               'view',
@@ -4656,6 +4668,8 @@ class _Score67State extends State<Score67> {
     if (!mounted || choice == null) return;
     final [kind, ...] = choice.split(':');
     switch (kind) {
+      case 'tournament':
+        navigate('/s/$slug/tournament');
       case 'view':
         setClassicConsole(!classicConsole);
       case 'teams':
@@ -5038,6 +5052,25 @@ class _Score67State extends State<Score67> {
                                     t: t,
                                     token: loginToken,
                                     navigate: navigate,
+                                  )
+                                else if (tournamentNewPage)
+                                  TournamentCreatePage(
+                                    api: (path, method, body) =>
+                                        api(path, method: method, body: body),
+                                    t: t,
+                                    navigate: navigate,
+                                    language: lang,
+                                    savePin: savePin,
+                                  )
+                                else if (tournamentSlug.isNotEmpty)
+                                  TournamentPage(
+                                    slug: tournamentSlug,
+                                    api: (path, method, body) =>
+                                        api(path, method: method, body: body),
+                                    t: t,
+                                    navigate: navigate,
+                                    openLink: (url) =>
+                                        web.window.open(url, '_blank'),
                                   )
                                 else if (dashboardPage)
                                   Dashboard(

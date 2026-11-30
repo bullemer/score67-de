@@ -1,0 +1,1232 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
+
+/// Tournaments, first form: one day, one group, everyone plays everyone.
+/// A tournament is one scoreboard; its games are ordinary games scored with
+/// the console (backend/score67/tournament.py).
+typedef TournamentApi =
+    Future<dynamic> Function(
+      String path,
+      String method,
+      Map<String, dynamic>? body,
+    );
+
+String _two(int v) => v.toString().padLeft(2, '0');
+String clockOf(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
+String dayOf(DateTime d) => '${_two(d.day)}.${_two(d.month)}.${d.year}';
+
+Color colorOf(String? hex) {
+  final value = int.tryParse(
+    (hex ?? '#888888').replaceFirst('#', ''),
+    radix: 16,
+  );
+  return Color(0xff000000 | (value ?? 0x888888));
+}
+
+Widget _dot(String? hex, {double size = 14}) => Container(
+  width: size,
+  height: size,
+  decoration: BoxDecoration(
+    color: colorOf(hex),
+    shape: BoxShape.circle,
+    border: Border.all(color: Colors.white24),
+  ),
+);
+
+const _running = ['period_running', 'break', 'shootout'];
+const _colors = [
+  '#c8102e',
+  '#1d4ed8',
+  '#16a34a',
+  '#facc15',
+  '#f97316',
+  '#7c3aed',
+  '#111827',
+  '#ffffff',
+];
+
+/// − value + with a label, for minutes and counts.
+class _Stepper extends StatelessWidget {
+  final String label;
+  final int value, min, max;
+  final ValueChanged<int> onChanged;
+  final String? suffix;
+  const _Stepper({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.onChanged,
+    this.suffix,
+  });
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label, style: const TextStyle(color: Color(0xffb5c2d4))),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: '−',
+            onPressed: value > min ? () => onChanged(value - 1) : null,
+            icon: const Icon(Icons.remove),
+          ),
+          SizedBox(
+            width: 56,
+            child: Text(
+              '$value${suffix ?? ''}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+            ),
+          ),
+          IconButton(
+            tooltip: '+',
+            onPressed: value < max ? () => onChanged(value + 1) : null,
+            icon: const Icon(Icons.add),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+/// /tournament/new: name, sport, start, format and teams on one page; the
+/// schedule is made by the server and can be reordered afterwards.
+class TournamentCreatePage extends StatefulWidget {
+  final TournamentApi api;
+  final String Function(String) t;
+  final void Function(String) navigate;
+  final String language;
+  final void Function(String slug, String pin) savePin;
+  final DateTime Function() clock;
+  const TournamentCreatePage({
+    super.key,
+    required this.api,
+    required this.t,
+    required this.navigate,
+    required this.language,
+    required this.savePin,
+    this.clock = DateTime.now,
+  });
+  @override
+  State<TournamentCreatePage> createState() => _TournamentCreatePageState();
+}
+
+class _TournamentCreatePageState extends State<TournamentCreatePage> {
+  final name = TextEditingController(), newTeam = TextEditingController();
+  final newTeamFocus = FocusNode();
+  String sport = 'football', newColor = _colors.first, error = '';
+  late DateTime start;
+  int periods = 1, minutes = 10, breakMinutes = 2;
+  bool busy = false;
+  List<Map<String, dynamic>> saved = [];
+
+  /// The tournament's teams: {saved_team_id?, name, color}.
+  final teams = <Map<String, dynamic>>[];
+  String t(String key) => widget.t(key);
+
+  @override
+  void initState() {
+    super.initState();
+    final now = widget.clock();
+    // The next full half hour today.
+    final next = now.add(Duration(minutes: 30 - now.minute % 30));
+    start = DateTime(next.year, next.month, next.day, next.hour, next.minute);
+    name.text =
+        '${t('tournament.default_name')} ${_two(now.day)}.${_two(now.month)}.';
+    loadSaved();
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    newTeam.dispose();
+    newTeamFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> loadSaved() async {
+    try {
+      final result = await widget.api('/api/teams?sport=$sport', 'GET', null);
+      if (mounted) {
+        setState(
+          () =>
+              saved = List<Map<String, dynamic>>.from(result['teams'] as List),
+        );
+      }
+    } catch (_) {}
+  }
+
+  int get gameCount => teams.length * (teams.length - 1) ~/ 2;
+  DateTime get end => start.add(
+    Duration(
+      minutes: gameCount * (periods * minutes + breakMinutes) - breakMinutes,
+    ),
+  );
+
+  bool chosen(Map saved) => teams.any((t) => t['saved_team_id'] == saved['id']);
+
+  void toggle(Map<String, dynamic> team) => setState(() {
+    if (chosen(team)) {
+      teams.removeWhere((t) => t['saved_team_id'] == team['id']);
+    } else if (teams.length < 16) {
+      teams.add({
+        'saved_team_id': team['id'],
+        'name': team['name'],
+        'color': team['color'],
+      });
+    }
+  });
+
+  void addTeam() {
+    final value = newTeam.text.trim();
+    if (value.isEmpty) return;
+    if (teams.any(
+      (t) => (t['name'] as String).toLowerCase() == value.toLowerCase(),
+    )) {
+      setState(() => error = 'duplicate_team');
+      return;
+    }
+    final known = saved.where(
+      (s) => (s['name'] as String).toLowerCase() == value.toLowerCase(),
+    );
+    setState(() {
+      error = '';
+      if (known.isNotEmpty) {
+        toggle(known.first);
+      } else if (teams.length < 16) {
+        teams.add({'name': value, 'color': newColor});
+        // Next colour for the next team.
+        newColor = _colors[(_colors.indexOf(newColor) + 1) % _colors.length];
+      }
+      newTeam.clear();
+    });
+  }
+
+  Future<void> pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: start,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (picked != null) {
+      setState(
+        () => start = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          start.hour,
+          start.minute,
+        ),
+      );
+    }
+  }
+
+  Future<void> pickTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(start),
+    );
+    if (picked != null) {
+      setState(
+        () => start = DateTime(
+          start.year,
+          start.month,
+          start.day,
+          picked.hour,
+          picked.minute,
+        ),
+      );
+    }
+  }
+
+  Future<void> create() async {
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      final result = await widget.api('/api/tournaments', 'POST', {
+        'name': name.text.trim(),
+        'sport': sport,
+        'language': widget.language,
+        'starts_at': start.millisecondsSinceEpoch,
+        'periods': periods,
+        'minutes': minutes,
+        'break_minutes': breakMinutes,
+        'tz': start.timeZoneOffset.inMinutes,
+        'teams': [
+          for (final team in teams)
+            team['saved_team_id'] != null
+                ? {'saved_team_id': team['saved_team_id']}
+                : {'name': team['name'], 'color': team['color']},
+        ],
+      });
+      widget.savePin(result['slug'], result['pin']);
+      widget.navigate('/s/${result['slug']}/tournament');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = e.toString().replaceFirst('ApiError: ', '');
+          if (!error.startsWith(RegExp(r'[a-z_]+$'))) error = 'generic';
+        });
+      }
+    }
+  }
+
+  Widget heading(String text) => Padding(
+    padding: const EdgeInsets.only(top: 24, bottom: 8),
+    child: Text(
+      text,
+      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        t('tournament.new'),
+        style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        t('tournament.new.note'),
+        style: const TextStyle(color: Color(0xffb5c2d4)),
+      ),
+      const SizedBox(height: 18),
+      TextField(
+        key: const ValueKey('tournament-name'),
+        controller: name,
+        maxLength: 80,
+        decoration: InputDecoration(labelText: t('tournament.name')),
+        onChanged: (_) => setState(() {}),
+      ),
+      SegmentedButton<String>(
+        segments: [
+          ButtonSegment(value: 'football', label: Text(t('football'))),
+          ButtonSegment(value: 'basketball', label: Text(t('basketball'))),
+        ],
+        selected: {sport},
+        onSelectionChanged: (v) {
+          setState(() {
+            sport = v.first;
+            // Saved teams belong to one sport.
+            teams.removeWhere((t) => t['saved_team_id'] != null);
+          });
+          loadSaved();
+        },
+      ),
+      heading(t('tournament.when')),
+      Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          OutlinedButton.icon(
+            onPressed: pickDate,
+            icon: const Icon(Icons.event),
+            label: Text(dayOf(start)),
+          ),
+          OutlinedButton.icon(
+            key: const ValueKey('tournament-time'),
+            onPressed: pickTime,
+            icon: const Icon(Icons.schedule),
+            label: Text(clockOf(start)),
+          ),
+        ],
+      ),
+      heading(t('tournament.format')),
+      Wrap(
+        spacing: 24,
+        runSpacing: 8,
+        children: [
+          _Stepper(
+            label: t('tournament.periods'),
+            value: periods,
+            min: 1,
+            max: 4,
+            onChanged: (v) => setState(() => periods = v),
+          ),
+          _Stepper(
+            label: t('tournament.minutes'),
+            value: minutes,
+            min: 1,
+            max: 60,
+            suffix: "'",
+            onChanged: (v) => setState(() => minutes = v),
+          ),
+          _Stepper(
+            label: t('tournament.break'),
+            value: breakMinutes,
+            min: 0,
+            max: 60,
+            suffix: "'",
+            onChanged: (v) => setState(() => breakMinutes = v),
+          ),
+        ],
+      ),
+      heading('${t('tournament.teams_title')} (${teams.length})'),
+      if (saved.isNotEmpty) ...[
+        Text(
+          t('tournament.saved_teams'),
+          style: const TextStyle(color: Color(0xffb5c2d4)),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final team in saved)
+              FilterChip(
+                avatar: _dot(team['color']),
+                label: Text(team['name']),
+                selected: chosen(team),
+                onSelected: (_) => toggle(team),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+      ],
+      Row(
+        children: [
+          Expanded(
+            child: TextField(
+              key: const ValueKey('tournament-new-team'),
+              controller: newTeam,
+              focusNode: newTeamFocus,
+              maxLength: 60,
+              textInputAction: TextInputAction.done,
+              decoration: InputDecoration(
+                labelText: t('tournament.add_team'),
+                counterText: '',
+              ),
+              // Keeps the field focused (onSubmitted would unfocus it first):
+              // the next team can be typed right away.
+              onEditingComplete: addTeam,
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const ValueKey('tournament-add-team'),
+            onPressed: teams.length < 16 ? addTeam : null,
+            child: const Icon(Icons.add),
+          ),
+        ],
+      ),
+      Wrap(
+        children: [
+          for (final c in _colors)
+            IconButton(
+              tooltip: c,
+              onPressed: () => setState(() => newColor = c),
+              icon: Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: colorOf(c),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: c == newColor
+                        ? const Color(0xffb6f36e)
+                        : Colors.white24,
+                    width: c == newColor ? 3 : 1,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+      for (final (i, team) in teams.indexed)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: _dot(team['color'], size: 20),
+          title: Text('${i + 1}. ${team['name']}'),
+          subtitle: team['saved_team_id'] != null
+              ? Text(t('tournament.from_saved'))
+              : Text(t('tournament.will_be_saved')),
+          trailing: IconButton(
+            tooltip: t('remove'),
+            onPressed: () => setState(() => teams.removeAt(i)),
+            icon: const Icon(Icons.close),
+          ),
+        ),
+      const SizedBox(height: 16),
+      if (teams.length >= 3)
+        Text(
+          t('tournament.summary')
+              .replaceAll('{teams}', '${teams.length}')
+              .replaceAll('{games}', '$gameCount')
+              .replaceAll('{start}', clockOf(start))
+              .replaceAll('{end}', clockOf(end)),
+          style: const TextStyle(fontSize: 16, color: Color(0xffb6f36e)),
+        )
+      else
+        Text(
+          t('tournament.min_teams'),
+          style: const TextStyle(color: Color(0xffb5c2d4)),
+        ),
+      if (error.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(
+            t('error.$error'),
+            style: const TextStyle(color: Color(0xffffb4ab)),
+          ),
+        ),
+      const SizedBox(height: 16),
+      FilledButton(
+        key: const ValueKey('tournament-create'),
+        onPressed: busy || teams.length < 3 || name.text.trim().isEmpty
+            ? null
+            : create,
+        child: Text(t('tournament.create')),
+      ),
+      const SizedBox(height: 40),
+    ],
+  );
+}
+
+/// `/s/<slug>/tournament`: what is on now, the schedule (drag to reorder, tap
+/// for result or start), the standings and sharing (WhatsApp, LED panels).
+class TournamentPage extends StatefulWidget {
+  final String slug;
+  final TournamentApi api;
+  final String Function(String) t;
+  final void Function(String) navigate;
+  final void Function(String url) openLink;
+  final Duration refreshEvery;
+  const TournamentPage({
+    super.key,
+    required this.slug,
+    required this.api,
+    required this.t,
+    required this.navigate,
+    required this.openLink,
+    this.refreshEvery = const Duration(seconds: 5),
+  });
+  @override
+  State<TournamentPage> createState() => _TournamentPageState();
+}
+
+class _TournamentPageState extends State<TournamentPage> {
+  Map<String, dynamic>? data;
+  String tab = 'schedule', error = '', note = '';
+  String? open; // match id of the game whose actions are shown
+  bool busy = false;
+  Timer? timer;
+  final home = TextEditingController(), away = TextEditingController();
+  String t(String key) => widget.t(key);
+  String get base => '/api/s/${widget.slug}/tournament';
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+    timer = Timer.periodic(widget.refreshEvery, (_) {
+      if (!busy) load();
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    home.dispose();
+    away.dispose();
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    try {
+      final result = await widget.api(base, 'GET', null);
+      if (mounted) {
+        setState(() {
+          data = Map<String, dynamic>.from(result);
+          if (error == 'network') error = '';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = 'network');
+    }
+  }
+
+  Future<void> send(
+    String path,
+    String method,
+    Map<String, dynamic> body, {
+    String? done,
+  }) async {
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      final result = await widget.api(path, method, body);
+      if (!mounted) return;
+      setState(() {
+        if (result is Map && result['games'] != null) {
+          data = Map<String, dynamic>.from(result);
+        }
+        note = done ?? '';
+      });
+    } catch (e) {
+      if (mounted) {
+        final code = e.toString().replaceFirst('ApiError: ', '');
+        setState(
+          () => error = RegExp(r'^[a-z_]+$').hasMatch(code) ? code : 'generic',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  List get games => data?['games'] as List? ?? [];
+  Map teamOf(String id) => (data?['teams'] as List).firstWhere(
+    (t) => t['id'] == id,
+    orElse: () => {'name': '?', 'color': '#888888'},
+  );
+  String match(Map g) =>
+      '${teamOf(g['home'])['name']} – ${teamOf(g['away'])['name']}';
+
+  /// Make a game the board's current one and open the console on it.
+  Future<void> startGame(Map g) async {
+    if (g['active'] == true) {
+      widget.navigate('/s/${widget.slug}/control');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      await widget.api(
+        '/api/s/${widget.slug}/matches/${g['match_id']}/commands',
+        'POST',
+        {
+          'command_id': const Uuid().v4(),
+          'expected_revision': g['revision'],
+          'action': 'activate',
+          'data': {},
+        },
+      );
+      widget.navigate('/s/${widget.slug}/control');
+    } catch (e) {
+      if (mounted) {
+        final code = e.toString().replaceFirst('ApiError: ', '');
+        setState(() {
+          busy = false;
+          error = RegExp(r'^[a-z_]+$').hasMatch(code) ? code : 'generic';
+        });
+        await load();
+      }
+    }
+  }
+
+  Future<void> reorder(int from, int to) async {
+    final order = [for (final g in games) g['match_id'] as String];
+    if (to > from) to -= 1;
+    order.insert(to, order.removeAt(from));
+    // Shown at once; the server sends the new times back.
+    setState(() {
+      final list = List.of(games);
+      list.insert(to, list.removeAt(from));
+      data = {...data!, 'games': list};
+    });
+    await send(base, 'PUT', {'order': order});
+  }
+
+  Future<void> changeStart() async {
+    final start = DateTime.fromMillisecondsSinceEpoch(data!['starts_at']);
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(start),
+    );
+    if (picked == null) return;
+    final next = DateTime(
+      start.year,
+      start.month,
+      start.day,
+      picked.hour,
+      picked.minute,
+    );
+    await send(base, 'PUT', {'starts_at': next.millisecondsSinceEpoch});
+  }
+
+  void toggleOpen(Map g) => setState(() {
+    open = open == g['match_id'] ? null : g['match_id'];
+    final r = g['result'] as List?;
+    home.text = r == null ? '' : '${r[0]}';
+    away.text = r == null ? '' : '${r[1]}';
+    note = '';
+  });
+
+  Future<void> saveResult(Map g) async {
+    final h = int.tryParse(home.text.trim()),
+        a = int.tryParse(away.text.trim());
+    if (h == null || a == null) {
+      setState(() => error = 'invalid_value');
+      return;
+    }
+    await send('$base/result', 'PUT', {
+      'match_id': g['match_id'],
+      'home': h,
+      'away': a,
+    }, done: t('tournament.result_saved'));
+  }
+
+  String status(Map g) {
+    if (_running.contains(g['phase'])) return t('tournament.status.live');
+    if (g['manual'] == true) return t('tournament.status.manual');
+    if (g['result'] != null) return t('tournament.status.done');
+    return t('tournament.status.open');
+  }
+
+  Widget nowCard() {
+    final live = games.where((g) => _running.contains(g['phase'])).toList();
+    final upcoming = games
+        .where((g) => g['result'] == null && !_running.contains(g['phase']))
+        .toList();
+    final g = live.isNotEmpty
+        ? live.first
+        : (upcoming.isNotEmpty ? upcoming.first : null);
+    if (g == null) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            t('tournament.all_done'),
+            style: const TextStyle(fontSize: 18),
+          ),
+        ),
+      );
+    }
+    final isLive = live.isNotEmpty;
+    final score = g['score'] as List?;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              isLive
+                  ? t('tournament.now_playing')
+                  : '${t('tournament.next_game')} · ${clockOf(DateTime.fromMillisecondsSinceEpoch(g['scheduled_at']))}',
+              style: TextStyle(
+                color: isLive
+                    ? const Color(0xffff6b6b)
+                    : const Color(0xffb6f36e),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                _dot(teamOf(g['home'])['color']),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    match(g),
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                _dot(teamOf(g['away'])['color']),
+                if (isLive && score != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 12),
+                    child: Text(
+                      '${score[0]}:${score[1]}',
+                      style: const TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (data!['admin'] == true)
+              FilledButton.icon(
+                key: const ValueKey('tournament-now'),
+                onPressed: busy ? null : () => startGame(g),
+                icon: Icon(
+                  isLive || g['active'] == true
+                      ? Icons.sports_score
+                      : Icons.play_arrow,
+                ),
+                label: Text(
+                  isLive || g['active'] == true
+                      ? t('tournament.open_console')
+                      : t('tournament.start_game'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget gameTile(int i, Map g) {
+    final admin = data!['admin'] == true;
+    final when = clockOf(
+      DateTime.fromMillisecondsSinceEpoch(g['scheduled_at']),
+    );
+    final r = g['result'] as List?, score = g['score'] as List?;
+    final live = _running.contains(g['phase']);
+    final shown = r != null
+        ? '${r[0]}:${r[1]}'
+        : live && score != null
+        ? '${score[0]}:${score[1]}'
+        : '';
+    final expanded = open == g['match_id'];
+    return Container(
+      key: ValueKey(g['match_id']),
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(
+        color: live ? const Color(0xff1b2938) : const Color(0xff151e2a),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        children: [
+          ListTile(
+            onTap: admin ? () => toggleOpen(g) : null,
+            leading: admin
+                ? ReorderableDragStartListener(
+                    index: i,
+                    child: const Icon(Icons.drag_indicator),
+                  )
+                : null,
+            title: Text(
+              match(g),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text('${i + 1}. · $when · ${status(g)}'),
+            trailing: Text(
+              shown,
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: live ? const Color(0xffff6b6b) : null,
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (g['phase'] != 'finished')
+                    OutlinedButton.icon(
+                      onPressed: busy ? null : () => startGame(g),
+                      icon: const Icon(Icons.play_arrow),
+                      label: Text(
+                        g['active'] == true || live
+                            ? t('tournament.open_console')
+                            : t('tournament.start_game'),
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  Text(
+                    t('tournament.enter_result'),
+                    style: const TextStyle(color: Color(0xffb5c2d4)),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: ValueKey('result-home-${g['match_id']}'),
+                          controller: home,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          maxLength: 3,
+                          textAlign: TextAlign.center,
+                          decoration: InputDecoration(
+                            labelText: teamOf(g['home'])['name'],
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(':', style: TextStyle(fontSize: 24)),
+                      ),
+                      Expanded(
+                        child: TextField(
+                          key: ValueKey('result-away-${g['match_id']}'),
+                          controller: away,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          maxLength: 3,
+                          textAlign: TextAlign.center,
+                          decoration: InputDecoration(
+                            labelText: teamOf(g['away'])['name'],
+                            counterText: '',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton(
+                        key: ValueKey('result-save-${g['match_id']}'),
+                        onPressed: busy ? null : () => saveResult(g),
+                        child: Text(t('tournament.save_result')),
+                      ),
+                      if (g['manual'] == true)
+                        OutlinedButton(
+                          onPressed: busy
+                              ? null
+                              : () => send(
+                                  '$base/result',
+                                  'PUT',
+                                  {'match_id': g['match_id']},
+                                  done: t('tournament.result_removed'),
+                                ),
+                          child: Text(t('tournament.remove_result')),
+                        ),
+                    ],
+                  ),
+                  if (g['manual'] == true)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        t('tournament.manual_note'),
+                        style: const TextStyle(
+                          color: Color(0xffb5c2d4),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget schedule() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (data!['admin'] == true)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Wrap(
+            spacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                t('tournament.reorder_hint'),
+                style: const TextStyle(color: Color(0xffb5c2d4)),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : changeStart,
+                icon: const Icon(Icons.schedule),
+                label: Text(
+                  '${t('tournament.start_at')} ${clockOf(DateTime.fromMillisecondsSinceEpoch(data!['starts_at']))}',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ReorderableListView(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        buildDefaultDragHandles: false,
+        onReorder: (from, to) =>
+            data!['admin'] == true ? reorder(from, to) : null,
+        children: [for (final (i, g) in games.indexed) gameTile(i, g)],
+      ),
+    ],
+  );
+
+  Widget table() {
+    const header = TextStyle(color: Color(0xffb5c2d4), fontSize: 13);
+    Widget cell(
+      Object text, {
+      bool bold = false,
+      TextStyle? style,
+      TextAlign align = TextAlign.right,
+    }) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+      child: Text(
+        '$text',
+        textAlign: align,
+        style: style ?? TextStyle(fontWeight: bold ? FontWeight.w800 : null),
+      ),
+    );
+    final rows = data!['table'] as List;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 360),
+        child: Table(
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          border: const TableBorder(
+            horizontalInside: BorderSide(color: Color(0xff344154)),
+          ),
+          children: [
+            TableRow(
+              children: [
+                cell('#', style: header),
+                cell(
+                  t('tournament.col.team'),
+                  style: header,
+                  align: TextAlign.left,
+                ),
+                for (final key in [
+                  'played',
+                  'won',
+                  'drawn',
+                  'lost',
+                  'goals',
+                  'diff',
+                  'points',
+                ])
+                  cell(t('tournament.col.$key'), style: header),
+              ],
+            ),
+            for (final r in rows)
+              TableRow(
+                children: [
+                  cell(r['rank']),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _dot(r['color']),
+                      const SizedBox(width: 8),
+                      cell(r['name'], bold: true, align: TextAlign.left),
+                    ],
+                  ),
+                  cell(r['played']),
+                  cell(r['won']),
+                  cell(r['drawn']),
+                  cell(r['lost']),
+                  cell('${r['for']}:${r['against']}'),
+                  cell(r['diff'] > 0 ? '+${r['diff']}' : r['diff']),
+                  cell(
+                    r['points'],
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xffb6f36e),
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget share() {
+    final texts = Map<String, dynamic>.from(data!['share'] ?? {});
+    final link = data!['link'] as String;
+    Widget whatsapp(String key, String label) => FilledButton.icon(
+      key: ValueKey('share-$key'),
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xff25d366),
+        foregroundColor: const Color(0xff08240f),
+      ),
+      onPressed: texts[key] == null
+          ? null
+          : () => widget.openLink(
+              'https://wa.me/?text=${Uri.encodeComponent(texts[key])}',
+            ),
+      icon: const Icon(Icons.chat),
+      label: Text(label),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          t('tournament.share.whatsapp'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        whatsapp('table', t('tournament.share.table')),
+        const SizedBox(height: 8),
+        whatsapp('next', t('tournament.share.next')),
+        const SizedBox(height: 8),
+        whatsapp('schedule', t('tournament.share.schedule')),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: link));
+                if (mounted) setState(() => note = t('tournament.link_copied'));
+              },
+              icon: const Icon(Icons.link),
+              label: Text(t('tournament.copy_link')),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => widget.openLink(link),
+              icon: const Icon(Icons.open_in_new),
+              label: Text(t('tournament.open_public')),
+            ),
+          ],
+        ),
+        if (data!['private'] == true)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              t('tournament.private_note'),
+              style: const TextStyle(color: Color(0xffffb4ab)),
+            ),
+          ),
+        const SizedBox(height: 24),
+        Text(
+          t('tournament.led.title'),
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          t('tournament.led.note'),
+          style: const TextStyle(color: Color(0xffb5c2d4)),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: const ValueKey('led-table'),
+              onPressed: busy
+                  ? null
+                  : () => send('$base/led', 'POST', {
+                      'show': 'table',
+                    }, done: t('tournament.led.sent')),
+              icon: const Icon(Icons.leaderboard),
+              label: Text(t('tournament.led.table')),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey('led-next'),
+              onPressed: busy
+                  ? null
+                  : () => send('$base/led', 'POST', {
+                      'show': 'next',
+                    }, done: t('tournament.led.sent')),
+              icon: const Icon(Icons.skip_next),
+              label: Text(t('tournament.led.next')),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (data == null) {
+      return error.isEmpty
+          ? const Center(child: CircularProgressIndicator())
+          : Text(
+              t('error.$error'),
+              style: const TextStyle(color: Color(0xffffb4ab)),
+            );
+    }
+    final admin = data!['admin'] == true;
+    final start = DateTime.fromMillisecondsSinceEpoch(data!['starts_at']);
+    final played = games.where((g) => g['result'] != null).length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          data!['name'],
+          style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '${t(data!['sport'])} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}',
+          style: const TextStyle(color: Color(0xffb5c2d4)),
+        ),
+        const SizedBox(height: 12),
+        if (!admin)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(t('tournament.viewer_note')),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: () =>
+                        widget.navigate('/s/${widget.slug}/control'),
+                    child: Text(t('tournament.take_over')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        nowCard(),
+        const SizedBox(height: 12),
+        SegmentedButton<String>(
+          segments: [
+            ButtonSegment(
+              value: 'schedule',
+              icon: const Icon(Icons.list),
+              label: Text(t('tournament.schedule')),
+            ),
+            ButtonSegment(
+              value: 'table',
+              icon: const Icon(Icons.leaderboard),
+              label: Text(t('tournament.table')),
+            ),
+            if (admin)
+              ButtonSegment(
+                value: 'share',
+                icon: const Icon(Icons.share),
+                label: Text(t('tournament.share')),
+              ),
+          ],
+          selected: {tab},
+          onSelectionChanged: (v) => setState(() => tab = v.first),
+        ),
+        const SizedBox(height: 12),
+        if (error.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              t('error.$error'),
+              style: const TextStyle(color: Color(0xffffb4ab)),
+            ),
+          ),
+        if (note.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(note, style: const TextStyle(color: Color(0xffb6f36e))),
+          ),
+        if (tab == 'schedule')
+          schedule()
+        else if (tab == 'table')
+          table()
+        else
+          share(),
+        const SizedBox(height: 40),
+      ],
+    );
+  }
+}

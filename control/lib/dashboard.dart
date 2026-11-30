@@ -60,6 +60,9 @@ class Dashboard extends StatefulWidget {
 
 class _DashboardState extends State<Dashboard> {
   List<dynamic> boards = [];
+
+  /// Boards that are tournaments: listed on their own, their games are not.
+  List<dynamic> tournaments = [];
   int browsers = 0;
   String filter = 'current', error = '';
   bool showOlder = false;
@@ -136,7 +139,9 @@ class _DashboardState extends State<Dashboard> {
       final result = await widget.api('/api/dashboard', 'GET', null);
       if (mounted) {
         setState(() {
-          boards = result['boards'];
+          final all = result['boards'] as List;
+          tournaments = all.where((b) => b['tournament'] != null).toList();
+          boards = all.where((b) => b['tournament'] == null).toList();
           browsers = (result['device']?['browsers'] as int?) ?? 0;
           online = true;
           loading = false;
@@ -209,6 +214,12 @@ class _DashboardState extends State<Dashboard> {
       return 'running';
     }
     return 'planned';
+  }
+
+  String tournamentDay(int ms) {
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.day)}.${two(d.month)}.${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 
   static const currentSections = ['running', 'planned'];
@@ -845,6 +856,13 @@ class _DashboardState extends State<Dashboard> {
         child: Text(t('create')),
       ),
       const SizedBox(height: 8),
+      OutlinedButton.icon(
+        key: const ValueKey('tournament-new'),
+        onPressed: busy ? null : () => widget.navigate('/tournament/new'),
+        icon: const Icon(Icons.emoji_events_outlined),
+        label: Text(t('tournament.new')),
+      ),
+      const SizedBox(height: 8),
       OutlinedButton(
         onPressed: () => widget.navigate('/live'),
         child: Text(t('live.title')),
@@ -862,6 +880,27 @@ class _DashboardState extends State<Dashboard> {
       if (loading)
         const Center(child: CircularProgressIndicator())
       else ...[
+        if (tournaments.isNotEmpty) ...[
+          Text(
+            t('tournament.list'),
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          for (final b in tournaments)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.emoji_events_outlined),
+                title: Text(b['tournament']['name']),
+                subtitle: Text(
+                  '${t(b['tournament']['sport'])} · ${tournamentDay(b['tournament']['starts_at'])} · '
+                  '${b['tournament']['teams']} ${t('tournament.teams')} · ${b['tournament']['games']} ${t('tournament.games')}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => widget.navigate('/s/${b['slug']}/tournament'),
+              ),
+            ),
+          const SizedBox(height: 18),
+        ],
         Wrap(
           spacing: 8,
           runSpacing: 8,

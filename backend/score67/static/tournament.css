@@ -1,0 +1,9 @@
+.tournament-page main{max-width:900px}.tournament-page h2{margin:36px 0 12px;font-size:22px}
+.t-scroll{overflow-x:auto}.t-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.t-table th,.t-table td{padding:10px 8px;text-align:right;border-bottom:1px solid #344154;white-space:nowrap}
+.t-table th{color:#b5c2d4;font-weight:600;font-size:14px}.t-table .t-team{text-align:left;width:100%;white-space:normal;font-weight:700}
+.t-table .t-pts{font-weight:800;color:#b6f36e}.t-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:middle;border:1px solid #fff4}
+.t-games{list-style:none;padding:0;margin:0}.t-games li{display:grid;grid-template-columns:56px 1fr auto;gap:12px;align-items:center;padding:12px 8px;border-bottom:1px solid #344154}
+.t-games .t-time{color:#b5c2d4;font-variant-numeric:tabular-nums}.t-games .t-result{font-weight:800;font-variant-numeric:tabular-nums}
+.t-games li.t-live{background:#1b2938;border-radius:10px}.t-games li.t-live .t-result{color:#ff6b6b}.t-games li.t-done .t-time{text-decoration:none}
+.t-share{margin-top:32px}.t-share a{display:inline-block;padding:12px 18px;border-radius:12px;background:#25d366;color:#08240f;font-weight:700;text-decoration:none}
