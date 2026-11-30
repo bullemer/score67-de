@@ -1,0 +1,155 @@
+from itertools import combinations
+import time
+from uuid import uuid4
+
+from score67 import tournament
+from test_score67 import system, state  # noqa: F401  (fixture)
+
+
+def start(client, teams=("FC Rot", "SV Blau", "TSV Grün", "Eintracht"), **extra):
+    body = {"name": "Hallenturnier", "sport": "football", "starts_at": int((time.time() + 3600) * 1000),
+            "periods": 1, "minutes": 10, "break_minutes": 2,
+            "teams": [{"name": n} for n in teams], **extra}
+    r = client.post("/api/tournaments", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def play(client, slug, match_id, home, away):
+    """Activate a tournament game and score it to the end with the normal commands."""
+    def send(action, data=None):
+        s = client.get(f"/api/s/{slug}/matches/{match_id}/state").json()
+        r = client.post(f"/api/s/{slug}/matches/{match_id}/commands", json={
+            "command_id": str(uuid4()), "expected_revision": s["revision"], "action": action, "data": data or {}})
+        assert r.status_code == 200, r.text
+    send("activate")
+    send("period_start")
+    for _ in range(home):
+        send("score", {"team": "home", "points": 1})
+    for _ in range(away):
+        send("score", {"team": "away", "points": 1})
+    send("game_end")
+
+
+def test_round_robin_every_pair_once_balanced_and_rested():
+    for n in range(3, 17):
+        order = tournament.round_robin(n)
+        assert sorted(tuple(sorted(p)) for p in order) == sorted(combinations(range(n), 2))
+        homes = [sum(1 for h, _ in order if h == t) for t in range(n)]
+        assert max(homes) - min(homes) <= 2
+        if n >= 5:
+            assert not any(set(a) & set(b) for a, b in zip(order, order[1:])), n
+
+
+def test_standings_order_points_difference_goals():
+    teams = [{"id": i, "name": n, "short": n[:3], "color": "#fff"} for i, n in enumerate(["Alpha", "Beta", "Gamma"])]
+    games = [{"match_id": "1", "home": 0, "away": 1, "result": {"home": 2, "away": 0}},
+             {"match_id": "2", "home": 1, "away": 2, "result": {"home": 3, "away": 3}},
+             {"match_id": "3", "home": 2, "away": 0, "result": None}]
+    rows = tournament.standings(teams, games, {"3": {"phase": "finished", "home": {"score": 1}, "away": {"score": 0}}},
+                                tournament.POINTS["football"])
+    assert [(r["name"], r["points"], r["diff"]) for r in rows] == [("Gamma", 4, 1), ("Alpha", 3, 1), ("Beta", 1, -2)]
+    assert [r["rank"] for r in rows] == [1, 2, 3]
+
+
+def test_create_tournament_makes_games_saves_teams_and_shows_on_dashboard(system):
+    _, client = system
+    created = start(client)
+    slug = created["slug"]
+    assert created["games"] == 6 and len(created["pin"]) == 6
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    assert t["admin"] and t["name"] == "Hallenturnier" and len(t["teams"]) == 4
+    assert [g["phase"] for g in t["games"]] == ["pre_game"] * 6
+    assert t["games"][0]["active"]
+    # Times follow the order: 10 min play + 2 min break.
+    starts = [g["scheduled_at"] for g in t["games"]]
+    assert all(b - a == 12 * 60 * 1000 for a, b in zip(starts, starts[1:]))
+    assert [r["points"] for r in t["table"]] == [0, 0, 0, 0]
+    assert "FC Rot" in t["share"]["table"] and t["link"].endswith(f"/t/{slug}")
+    # The games carry team names and colours; new teams were saved for later.
+    game = client.get(f"/api/s/{slug}/matches/{t['games'][0]['match_id']}/state").json()
+    assert game["tournament"] is True and game["period_count"] == 1 and game["period_length_min"] == 10
+    names = {team["name"] for team in client.get("/api/teams?sport=football").json()["teams"]}
+    assert {"FC Rot", "SV Blau", "TSV Grün", "Eintracht"} <= names
+    board = next(b for b in client.get("/api/dashboard").json()["boards"] if b["slug"] == slug)
+    assert board["tournament"]["name"] == "Hallenturnier" and board["tournament"]["games"] == 6
+
+
+def test_saved_team_players_come_along(system):
+    _, client = system
+    saved = client.post("/api/teams", json={"sport": "football", "name": "Polonia", "short": "POL", "color": "#c8102e",
+                                            "players": [{"number": "7", "name": "Kowalski"}]}).json()
+    body = {"name": "Cup", "sport": "football", "starts_at": int((time.time() + 60) * 1000),
+            "teams": [{"saved_team_id": saved["id"]}, {"name": "A"}, {"name": "B"}]}
+    slug = client.post("/api/tournaments", json=body).json()["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    pol = next(team["id"] for team in t["teams"] if team["name"] == "Polonia")
+    game = next(g for g in t["games"] if pol in (g["home"], g["away"]))
+    side = "home" if game["home"] == pol else "away"
+    s = client.get(f"/api/s/{slug}/matches/{game['match_id']}/state").json()
+    assert [(p["number"], p["name"]) for p in s[side]["squad"]] == [("7", "Kowalski")]
+    assert s[side]["short"] == "POL" and s[side]["color"] == "#c8102e"
+
+
+def test_scored_games_and_manual_results_make_the_table(system):
+    _, client = system
+    slug = start(client, teams=("A", "B", "C"))["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    ids = {team["name"]: team["id"] for team in t["teams"]}
+    first, second, third = t["games"]
+    play(client, slug, first["match_id"], 2, 1)
+    # Second game entered by hand (played without the console).
+    r = client.put(f"/api/s/{slug}/tournament/result", json={"match_id": second["match_id"], "home": 0, "away": 0})
+    assert r.status_code == 200 and r.json()["games"][1]["manual"]
+    t = r.json()
+    assert t["games"][0]["result"] == [2, 1] and t["games"][1]["result"] == [0, 0] and t["games"][2]["result"] is None
+    winner = first["home"]
+    top = t["table"][0]
+    assert top["team"] == winner and top["points"] >= 3
+    assert sum(r["played"] for r in t["table"]) == 4
+    # A correction overrides the scored result; removing it brings the score back.
+    corrected = client.put(f"/api/s/{slug}/tournament/result", json={"match_id": first["match_id"], "home": 0, "away": 3}).json()
+    assert corrected["games"][0]["result"] == [0, 3]
+    restored = client.put(f"/api/s/{slug}/tournament/result", json={"match_id": first["match_id"]}).json()
+    assert restored["games"][0]["result"] == [2, 1] and not restored["games"][0]["manual"]
+    assert set(ids.values()) == {r["team"] for r in restored["table"]}
+    assert third["match_id"] in {g["match_id"] for g in restored["games"]}
+
+
+def test_reorder_moves_times_and_refuses_unknown_games(system):
+    _, client = system
+    slug = start(client)["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    order = [g["match_id"] for g in t["games"]]
+    new = [order[-1], *order[:-1]]
+    moved = client.put(f"/api/s/{slug}/tournament", json={"order": new}).json()
+    assert [g["match_id"] for g in moved["games"]] == new
+    assert moved["games"][0]["scheduled_at"] == t["games"][0]["scheduled_at"]
+    game = client.get(f"/api/s/{slug}/matches/{new[0]}/state").json()
+    assert game["scheduled_at"] == t["games"][0]["scheduled_at"]
+    assert client.put(f"/api/s/{slug}/tournament", json={"order": order[:-1]}).status_code == 409
+    later = client.put(f"/api/s/{slug}/tournament", json={"starts_at": t["starts_at"] + 600000, "name": "Wintercup"}).json()
+    assert later["games"][0]["scheduled_at"] == t["games"][0]["scheduled_at"] + 600000 and later["name"] == "Wintercup"
+
+
+def test_others_read_only_public_page_and_led(system):
+    app, client = system
+    slug = start(client)["slug"]
+    page = client.get(f"/t/{slug}")
+    assert page.status_code == 200 and "Hallenturnier" in page.text
+    assert client.post(f"/api/s/{slug}/tournament/led", json={"show": "table"}).status_code == 200
+    led = client.get(f"/api/s/{slug}/led").json()
+    assert led["msg"]["kind"] == "text" and led["msg"]["text"].startswith("TABELLE")
+    client.cookies.clear()
+    view = client.get(f"/api/s/{slug}/tournament").json()
+    assert not view["admin"] and "share" not in view
+    assert client.put(f"/api/s/{slug}/tournament", json={"name": "X"}).status_code == 401
+    assert client.put(f"/api/s/{slug}/tournament/result", json={"match_id": view["games"][0]["match_id"], "home": 1, "away": 0}).status_code == 401
+    assert client.post(f"/api/s/{slug}/tournament/led", json={"show": "next"}).status_code == 401
+
+
+def test_create_refuses_duplicate_teams_and_too_few(system):
+    _, client = system
+    base = {"name": "Cup", "starts_at": int(time.time() * 1000)}
+    assert client.post("/api/tournaments", json={**base, "teams": [{"name": "A"}, {"name": "a"}, {"name": "B"}]}).status_code == 422
+    assert client.post("/api/tournaments", json={**base, "teams": [{"name": "A"}, {"name": "B"}]}).status_code == 422

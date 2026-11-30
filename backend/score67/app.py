@@ -24,8 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 
 from .audience import Audience
-from . import display_feed, firmware, fixtures, forum, guides, led_messages, mail, preview, seo
-from .db import ChatMessage, Account, AccountSession, Admin, Asset, Device, DeviceToken, LoginToken, Board, Display, DisplayAdmin, Match, MatchEvent, RateLimit, Receipt, SavedTeam, database
+from . import display_feed, firmware, fixtures, forum, guides, led_messages, mail, preview, seo, tournament
+from .db import ChatMessage, Account, AccountSession, Admin, Asset, Device, DeviceToken, LoginToken, Board, Display, DisplayAdmin, Match, MatchEvent, RateLimit, Receipt, SavedTeam, Tournament, database
 from .domain import FOOTBALL, BASKETBALL, TENNIS, RuleError, apply, period_ms, initial_state, normalize_clock, foul_mode, BASKETBALL_STATS, player_statistics, SHORT_MAX, FOOTBALL_EVENTS, shootout_summary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -274,6 +274,52 @@ class SavedTeamBody(StrictModel):
     short: str = Field(min_length=1, max_length=SHORT_MAX)
     color: str = Field(pattern=r"^#[0-9a-fA-F]{6}$")
     players: list[SavedPlayer] = Field(max_length=40)
+
+
+class TournamentTeam(StrictModel):
+    # A saved team (players come along) or a new one, which is saved for later.
+    saved_team_id: str | None = Field(default=None, max_length=36)
+    name: str = Field(default="", max_length=60)
+    short: str | None = Field(default=None, max_length=SHORT_MAX)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class TournamentPoints(StrictModel):
+    win: int = Field(ge=0, le=10)
+    draw: int = Field(ge=0, le=10)
+    loss: int = Field(ge=0, le=10)
+
+
+class CreateTournament(StrictModel):
+    name: str = Field(min_length=1, max_length=80)
+    sport: Literal["football", "basketball"] = "football"
+    language: Literal["de", "en"] = "de"
+    starts_at: int = Field(ge=0)                       # ms
+    periods: int = Field(default=1, ge=1, le=4)
+    minutes: int = Field(default=10, ge=1, le=60)
+    break_minutes: int = Field(default=5, ge=0, le=60)
+    points: TournamentPoints | None = None
+    tz: int = Field(default=60, ge=-840, le=840)      # minutes east of UTC (browser)
+    teams: list[TournamentTeam] = Field(min_length=3, max_length=16)
+    location: Location | None = None
+
+
+class TournamentUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    starts_at: int | None = Field(default=None, ge=0)
+    break_minutes: int | None = Field(default=None, ge=0, le=60)
+    order: list[str] | None = Field(default=None, max_length=120)   # match ids in the new order
+
+
+class TournamentResult(StrictModel):
+    match_id: str = Field(max_length=36)
+    # Both None removes the result entered by hand (the scored one counts again).
+    home: int | None = Field(default=None, ge=0, le=999)
+    away: int | None = Field(default=None, ge=0, le=999)
+
+
+class TournamentLed(StrictModel):
+    show: Literal["table", "next"]
 
 
 class DeviceJoin(StrictModel):
@@ -740,7 +786,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         s.setdefault("overtime_length_min", 5)
         normalize_clock(s, round(time.time() * 1000))
         events = db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id).order_by(MatchEvent.id)).all()
-        s.update(description=b.description, stream_url=b.stream_url, creator=b.creator)
+        s.update(description=b.description, stream_url=b.stream_url, creator=b.creator,
+                 tournament=db.get(Tournament, b.slug) is not None)
         s.update(scoreboard=b.slug, name=b.name, language=b.language, match_id=m.id,
                  revision=m.revision, server_now=round(time.time() * 1000),
                  created_at=round(m.created_at * 1000),
@@ -1395,7 +1442,10 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                         "lineup_size": s.get("lineup_size"), "fixture": m.fixture,
                         **({"tennis": s["tennis"]} if s["sport"] == "tennis" else {}),
                         **({"shootout": s["shootout"]} if s.get("shootout") else {})})
+                t = db.get(Tournament, b.slug)
                 boards.append({"slug": b.slug, "name": b.name, "active_match": b.active_match, "description": b.description, "stream_url": b.stream_url,
+                               "tournament": {"name": t.name, "starts_at": round(t.starts_at * 1000), "sport": t.sport, "teams": len(t.teams),
+                                              "games": len(t.games)} if t else None,
                                "creator": b.creator, "created_at": round(b.created_at * 1000), "matches": games,
                                "owned": bool(account and b.owner_id == account.id)})
             device_id = device_of(db, request)
@@ -1587,6 +1637,191 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     "shootout": s.get("shootout")})
             finished.sort(key=lambda g: g["ended_at"], reverse=True)
             return {"games": games, "upcoming": upcoming, "finished": finished[:30], "server_now": round(now * 1000)}
+
+    # --- Tournaments (score67/tournament.py) -------------------------------------
+
+    def tournament_view(db, b, t, request, admin):
+        """Everything the tournament page and the public page show."""
+        lives = {}
+        for g in t.games:
+            m = db.get(Match, g["match_id"])
+            if m and not m.deleted_at:
+                lives[g["match_id"]] = state(db, b, m.id)
+        games = []
+        for g in t.games:
+            live = lives.get(g["match_id"]) or {}
+            r = tournament.result_of(g, live)
+            games.append({"match_id": g["match_id"], "home": g["home"], "away": g["away"],
+                          "scheduled_at": round(g["scheduled_at"] * 1000), "phase": live.get("phase", "missing"),
+                          "active": b.active_match == g["match_id"], "revision": live.get("revision", 0),
+                          "score": [live["home"]["score"], live["away"]["score"]] if live else None,
+                          "result": [r[0], r[1]] if r else None, "manual": bool(g.get("result"))})
+        rows = tournament.standings(t.teams, t.games, lives, t.settings["points"])
+        link = os.getenv("PUBLIC_ORIGIN", str(request.base_url).rstrip("/")) + f"/t/{b.slug}"
+        view = {"slug": b.slug, "name": t.name, "sport": t.sport, "starts_at": round(t.starts_at * 1000),
+                "settings": t.settings, "language": b.language, "admin": admin, "link": link,
+                "teams": [{k: team[k] for k in ("id", "name", "short", "color")} for team in t.teams],
+                "games": games, "table": rows, "private": b.private}
+        if admin:
+            view["share"] = tournament.share_texts(t.name, b.language, rows, t.games, t.teams, lives, link, t.settings.get("tz", 60))
+        return view
+
+    def tournament_of(db, slug):
+        t = db.get(Tournament, slug)
+        if not t:
+            raise HTTPException(404, "not_found")
+        return t
+
+    def retime(t):
+        """Planned start of every game from its place in the order."""
+        times = tournament.game_times(t.starts_at, t.settings, len(t.games))
+        t.games = [{**g, "scheduled_at": at} for g, at in zip(t.games, times)]
+
+    def sync_schedule(db, t):
+        for g in t.games:
+            m = db.get(Match, g["match_id"])
+            if m and m.state.get("phase") == "pre_game":
+                m.scheduled_at = g["scheduled_at"]
+
+    @app.post("/api/tournaments", status_code=201)
+    def create_tournament(body: CreateTournament, request: Request, response: Response):
+        now = time.time()
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "invalid_value")
+        with lock, app.state.sessions() as db:
+            require_free_device(db, request)
+            if limited(db, "tournament:" + digest(request.client.host if request.client else "unknown"), 10, 3600, now):
+                db.commit()
+                raise HTTPException(429, "rate_limited")
+            db.commit()
+        pin = f"{secrets.randbelow(1000000):06d}"
+        pin_hash = hash_pin(pin)   # outside the lock, like a new scoreboard
+        with lock, app.state.sessions() as db:
+            device_id = ensure_device(db, request, response)
+            account = current_account(db, request.cookies)
+            mine = {team.id: team for team in my_saved_teams(db, request) if team.sport == body.sport}
+            teams, names = [], set()
+            for entry in body.teams:
+                saved = mine.get(entry.saved_team_id) if entry.saved_team_id else None
+                if entry.saved_team_id and not saved:
+                    raise HTTPException(404, "not_found")
+                team_name = (saved.name if saved else entry.name).strip()
+                if not team_name or team_name.lower() in names:
+                    raise HTTPException(422, "duplicate_team" if team_name else "invalid_value")
+                names.add(team_name.lower())
+                short = (saved.short if saved else fixtures.ascii_upper(entry.short or "")[:SHORT_MAX]) or fixtures.guess_short(team_name)
+                color = (saved.color if saved else entry.color) or "#c8102e"
+                if not saved:
+                    # New teams are kept as saved teams, so nothing typed gets lost.
+                    saved = next((t for t in mine.values() if t.name.lower() == team_name.lower()), None)
+                    if not saved:
+                        saved = SavedTeam(id=str(uuid4()), sport=body.sport, name=team_name, short=short, color=color.lower(),
+                                          players=[], updated_at=now, device_id=device_id, account_id=account.id if account else None)
+                        db.add(saved)
+                players = [{"id": str(uuid4()), "number": p.get("number", ""), "name": p.get("name", "")}
+                           for p in (saved.players or []) if p.get("number") or p.get("name")]
+                teams.append({"id": str(uuid4()), "name": team_name, "short": short.upper(), "color": color.lower(),
+                              "saved_team_id": saved.id, "players": players})
+            slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
+            while db.get(Board, slug):
+                slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
+            b = Board(slug=slug, name=name, language=body.language, pin_hash=pin_hash, created_at=now,
+                      location=body.location.model_dump() if body.location else None, overlay_key=secrets.token_urlsafe(12),
+                      owner_id=account.id if account else None)
+            db.add(b)
+            db.flush()
+            settings = {"periods": body.periods, "minutes": body.minutes, "break_minutes": body.break_minutes,
+                        "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz}
+            starts_at = body.starts_at / 1000
+            games = []
+            times = tournament.game_times(starts_at, settings, len(teams) * (len(teams) - 1) // 2)
+            for (h, a), at in zip(tournament.round_robin(len(teams)), times):
+                s = initial_state(body.periods, body.minutes, body.sport)
+                for side, team in (("home", teams[h]), ("away", teams[a])):
+                    s[side].update(name=team["name"], short=team["short"], color=team["color"], squad=deepcopy(team["players"]))
+                m = Match(id=str(uuid4()), slug=slug, state=s, created_at=now, scheduled_at=at)
+                db.add(m)
+                games.append({"match_id": m.id, "home": teams[h]["id"], "away": teams[a]["id"], "result": None, "scheduled_at": at})
+            b.active_match = games[0]["match_id"]
+            db.add(Tournament(slug=slug, name=name, sport=body.sport, starts_at=starts_at, settings=settings,
+                              teams=teams, games=games, created_at=now, updated_at=now))
+            grant(db, slug, request, response, "Browser")
+            db.commit()
+            return {"slug": slug, "pin": pin, "games": len(games)}
+
+    @app.get("/api/s/{slug}/tournament")
+    def get_tournament(slug: str, request: Request):
+        with lock, app.state.sessions() as db:
+            b = public_board(db, slug, request)
+            t = tournament_of(db, slug)
+            try:
+                authorize(db, slug, request)
+                admin = True
+            except HTTPException:
+                admin = False
+            view = tournament_view(db, b, t, request, admin)
+            db.commit()
+            return view
+
+    @app.put("/api/s/{slug}/tournament")
+    def update_tournament(slug: str, body: TournamentUpdate, request: Request):
+        """Rename, move the start, change the break, or put the games in a new order
+        (the planned times follow the order)."""
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            b = board(db, slug)
+            t = tournament_of(db, slug)
+            if body.name is not None:
+                t.name = b.name = body.name.strip() or t.name
+            if body.starts_at is not None:
+                t.starts_at = body.starts_at / 1000
+            if body.break_minutes is not None:
+                t.settings = {**t.settings, "break_minutes": body.break_minutes}
+            if body.order is not None:
+                by_id = {g["match_id"]: g for g in t.games}
+                if sorted(body.order) != sorted(by_id):
+                    raise HTTPException(409, "state_changed")
+                t.games = [by_id[i] for i in body.order]
+            retime(t)
+            sync_schedule(db, t)
+            t.updated_at = time.time()
+            db.commit()
+            return tournament_view(db, b, t, request, True)
+
+    @app.put("/api/s/{slug}/tournament/result")
+    def tournament_result(slug: str, body: TournamentResult, request: Request):
+        """A result entered by hand: a game played without the console, or a
+        correction. It counts instead of the scored result until removed."""
+        if (body.home is None) != (body.away is None):
+            raise HTTPException(422, "invalid_value")
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            b = board(db, slug)
+            t = tournament_of(db, slug)
+            if body.match_id not in [g["match_id"] for g in t.games]:
+                raise HTTPException(404, "not_found")
+            result = None if body.home is None else {"home": body.home, "away": body.away}
+            t.games = [{**g, "result": result} if g["match_id"] == body.match_id else g for g in t.games]
+            t.updated_at = time.time()
+            db.commit()
+            return tournament_view(db, b, t, request, True)
+
+    @app.post("/api/s/{slug}/tournament/led")
+    def tournament_led(slug: str, body: TournamentLed, request: Request):
+        """Standings or the next games as a scrolling text on the board's LED panels."""
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            b = board(db, slug)
+            t = tournament_of(db, slug)
+            if not b.active_match:
+                raise HTTPException(409, "no_match")
+            lives = {g["match_id"]: state(db, b, g["match_id"]) for g in t.games if db.get(Match, g["match_id"])}
+            rows = tournament.standings(t.teams, t.games, lives, t.settings["points"])
+            text = tournament.led_texts(b.language, rows, t.games, t.teams, lives)[body.show]
+            # Long enough to scroll through about twice (8 px per character at ~12 px/s).
+            seconds = max(10, min(60, len(text) * 8 * 2 // 12))
+            return led_messages.create(slug, state(db, b), [], kind="text", text=text, seconds=seconds)
 
     @app.post("/api/s/{slug}/matches", status_code=201)
     def create_match(slug: str, body: CreateMatch, request: Request):
@@ -2409,6 +2644,19 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         data = previews.get(language) or remember_preview(language, preview.render(None, language))
         return Response(data, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
+    @app.get("/t/{slug}", response_class=HTMLResponse)
+    def tournament_page(request: Request, slug: str):
+        """Public standings, schedule and live game of a tournament (the WhatsApp link)."""
+        with app.state.sessions() as db:
+            b = board(db, slug)
+            t = tournament_of(db, slug)
+            language = seo.language(request, b.language if b.language in seo.LANGUAGES else "de")
+            og = {"title": t.name, "description": seo.words(language).get("tournament.og_description", ""), "language": language}
+        return page(request, "tournament.html", {"slug": slug, "page": "tournament", "og": og}, language=language,
+                    index=False, title=f"{t.name} · Score67")
+
+    @app.get("/tournament/new")
+    @app.get("/s/{slug}/tournament")
     @app.get("/new")
     @app.get("/login")
     @app.get("/dashboard")

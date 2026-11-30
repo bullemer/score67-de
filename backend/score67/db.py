@@ -143,6 +143,24 @@ class SavedTeam(Base):
     updated_at: Mapped[float] = mapped_column(Float)
 
 
+class Tournament(Base):
+    """A tournament on one scoreboard (score67/tournament.py): its games are the
+    board's matches. teams: [{id, name, short, color, saved_team_id, players}];
+    games: [{match_id, home, away, result}] in play order (home/away = team ids,
+    result = {home, away} entered by hand or None); settings: periods, minutes,
+    break_minutes, points {win, draw, loss}, tz (minutes east of UTC)."""
+    __tablename__ = "tournament"
+    slug: Mapped[str] = mapped_column(ForeignKey("scoreboard.slug"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    sport: Mapped[str] = mapped_column(String(12))
+    starts_at: Mapped[float] = mapped_column(Float)
+    settings: Mapped[dict] = mapped_column(JSON)
+    teams: Mapped[list] = mapped_column(JSON)
+    games: Mapped[list] = mapped_column(JSON)
+    created_at: Mapped[float] = mapped_column(Float)
+    updated_at: Mapped[float] = mapped_column(Float)
+
+
 class DeviceToken(Base):
     """One per browser (cookie score67_device); only the hash is stored."""
     __tablename__ = "device_token"
@@ -244,7 +262,7 @@ def database(url: str | None = None):
     else:
         with engine.connect() as connection:
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            if version != "0020_chat":
+            if version != "0021_tournament":
                 raise RuntimeError("Database schema does not match this release; run migrations first")
     return engine, sessionmaker(engine, expire_on_commit=False)
 
