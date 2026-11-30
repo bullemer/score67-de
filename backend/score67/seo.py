@@ -39,6 +39,9 @@ def fill(page, language, title=None):
         return f"{match[1]}{html.escape(text, quote=False)}{match[6]}"
 
     page = TEXT.sub(replace, page)
+    # Image descriptions: alt="" followed by data-i18n-alt="key" (the key stays for the language switch).
+    page = re.sub(r'alt="[^"]*"(?=\s+data-i18n-alt="([^"]+)")',
+                  lambda m: f'alt="{html.escape(texts.get(m[1], ""))}"' if isinstance(texts.get(m[1]), str) else m[0], page)
     page = re.sub(r"<html lang=\"[a-z]{2}\"", f'<html lang="{language}" data-server-lang="{language}"', page, count=1)
     if title:
         # A function, not a template: titles are user text and may hold backslashes.

@@ -1350,6 +1350,8 @@ class MatchConsoleState extends State<MatchConsole> {
                 children: [
                   for (var i = 0; i < widget.tabs.length; i++)
                     Expanded(
+                      // Wider for longer labels, so none shrinks to tiny text.
+                      flex: widget.tabs[i].$1.length + 4,
                       child: TextButton(
                         style: TextButton.styleFrom(
                           minimumSize: const Size(40, 44),

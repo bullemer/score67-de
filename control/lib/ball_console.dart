@@ -1401,8 +1401,8 @@ class BallConsoleState extends State<BallConsole> {
                       child: KeyedSubtree(key: middleKey, child: middlePanel()),
                     ),
                   ),
-                  // Team and box score need the width; the log is for scoring.
-                  if (tab != 1 && tab != c.tabs.length - 1) side(logColumn()),
+                  // Team, box score and settings need the width; the log is for scoring.
+                  if (tab != 1 && tab < c.tabs.length - 2) side(logColumn()),
                 ],
               ),
             ),
