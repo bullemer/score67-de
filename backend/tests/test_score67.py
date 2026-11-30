@@ -2196,7 +2196,8 @@ def test_period_jump_back_and_forward_keeps_entries(system):
 def test_controller_shortcuts_follow_unfinished_games_and_permissions(system):
     app, client = system
     slug = create(client)['slug']
-    assert client.get('/api/active-games').json()['games'] == [
+    games = client.get('/api/active-games').json()['games']
+    assert [{k: g[k] for k in ('slug', 'home', 'away')} for g in games] == [
         {'slug': slug, 'home': 'Home', 'away': 'Guest'}]
     # Unstarted games remain reachable even after the former 24-hour limit.
     with app.state.sessions() as db:

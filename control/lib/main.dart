@@ -733,8 +733,39 @@ class _Score67State extends State<Score67> {
       ) ??
       false;
 
-  Future<bool> command(String action, [Map<String, dynamic>? data]) async =>
-      await commandEvent(action, data) != null;
+  Future<bool> command(String action, [Map<String, dynamic>? data]) async {
+    final ok = await commandEvent(action, data) != null;
+    // A tournament game that just ended: back to the tournament, where the
+    // standings are updated and the next game is ready to start.
+    if (ok &&
+        mounted &&
+        state['tournament'] == true &&
+        state['phase'] == 'finished' &&
+        action != 'new_match') {
+      navigate('/s/$slug/tournament');
+    }
+    return ok;
+  }
+
+  /// After the final whistle: a new game on this board, or in a tournament
+  /// the way back to it (a rematch there would not belong to the tournament).
+  Widget afterFinalAction({bool primary = false}) => state['tournament'] == true
+      ? action(
+          t('tournament.back'),
+          () => navigate('/s/$slug/tournament'),
+          primary: true,
+        )
+      : action(
+          t('new_match'),
+          canWrite
+              ? () async {
+                  if (await confirm(t('new.confirm'))) {
+                    await command('new_match');
+                  }
+                }
+              : null,
+          primary: primary,
+        );
 
   /// Queues a command and completes with its recorded event once the server
   /// confirms it, or null when it was rejected. Taps never wait for each other.
@@ -916,6 +947,11 @@ class _Score67State extends State<Score67> {
       pinInput.clear();
       admin = true;
       adminKnown = true;
+      // Came from a tournament ("Mit PIN übernehmen"): back to it, now in charge.
+      if (Uri.base.queryParameters['then'] == 'tournament') {
+        navigate('/s/$slug/tournament');
+        return;
+      }
       restoreQueue();
       await refresh(fresh: true);
     } on ApiError catch (e) {
@@ -1026,11 +1062,13 @@ class _Score67State extends State<Score67> {
     TextEditingController controller, {
     bool numeric = false,
     int? maxLength,
+    ValueChanged<String>? onSubmitted,
   }) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 10),
     child: TextField(
       controller: controller,
       maxLength: maxLength,
+      onSubmitted: onSubmitted,
       keyboardType: numeric ? TextInputType.number : TextInputType.text,
       decoration: InputDecoration(
         labelText: label,
@@ -2067,7 +2105,16 @@ class _Score67State extends State<Score67> {
   ]);
 
   Widget claimView() => section(t('claim'), [
-    field(t('pin'), pinInput, numeric: true, maxLength: 6),
+    // Enter in the PIN field unlocks, like the button.
+    field(
+      t('pin'),
+      pinInput,
+      numeric: true,
+      maxLength: 6,
+      onSubmitted: (_) {
+        if (!busy && connected) claim();
+      },
+    ),
     field(t('device'), deviceName, maxLength: 60),
     action(t('claim'), busy || !connected ? null : claim, primary: true),
     const Divider(height: 32),
@@ -3807,18 +3854,7 @@ class _Score67State extends State<Score67> {
             },
           ),
         if (phase != 'finished') cancelGameButton(),
-        if (phase == 'finished')
-          action(
-            t('new_match'),
-            canWrite
-                ? () async {
-                    if (await confirm(t('new.confirm'))) {
-                      await command('new_match');
-                    }
-                  }
-                : null,
-            primary: true,
-          ),
+        if (phase == 'finished') afterFinalAction(primary: true),
         if (state['clock']['enabled'] == true) ...[
           const SizedBox(height: 8),
           Text(t('console.clock_correct')),
@@ -3929,18 +3965,7 @@ class _Score67State extends State<Score67> {
             primary: finalBreak && !tied,
           ),
         if (phase != 'finished') cancelGameButton(),
-        if (phase == 'finished')
-          action(
-            t('new_match'),
-            canWrite
-                ? () async {
-                    if (await confirm(t('new.confirm'))) {
-                      await command('new_match');
-                    }
-                  }
-                : null,
-            primary: true,
-          ),
+        if (phase == 'finished') afterFinalAction(primary: true),
         if (state['clock']['enabled'] == true && phase == 'period_running')
           action(t('clock_set'), canWrite ? setBasketballClock : null),
       ],
@@ -3970,6 +3995,14 @@ class _Score67State extends State<Score67> {
     try {
       web.window.localStorage.setItem('score67-nickname', value);
     } catch (_) {}
+  }
+
+  String? pinOf(String board) {
+    try {
+      return web.window.localStorage.getItem('score67-pin:$board');
+    } catch (_) {
+      return null;
+    }
   }
 
   void savePin(String board, String value) {
@@ -5023,6 +5056,7 @@ class _Score67State extends State<Score67> {
                                     navigate: navigate,
                                     openLink: (url) =>
                                         web.window.open(url, '_blank'),
+                                    pin: pinOf(tournamentSlug),
                                   )
                                 else if (dashboardPage)
                                   Dashboard(

@@ -967,5 +967,21 @@
   "tournament.format.halves": "2 halves",
   "tournament.format.quarters": "4 quarters",
   "tournament.minutes_game": "Minutes per game",
-  "tournament.minutes_quarter": "Minutes per quarter"
+  "tournament.minutes_quarter": "Minutes per quarter",
+  "tournament.back": "Back to the tournament",
+  "tournament.blocked": "Deal with this open game first – one game runs per browser:",
+  "tournament.blocked.not_started": "not started",
+  "tournament.blocked.running": "still running",
+  "tournament.blocked.trash_start": "Move to trash and start the tournament game",
+  "tournament.blocked.open": "Open",
+  "tournament.blocked.note": "End a running game in its controller, then start the tournament game here.",
+  "tournament.devices.title": "On other devices",
+  "tournament.devices.pin": "PIN:",
+  "tournament.devices.note": "The tournament is stored on the server. This browser manages it. On another phone: open the tournament link, tap “Take over with PIN” and enter the PIN. With e-mail sign-in (Settings) your tournaments appear on every device.",
+  "tournament.archive": "Archive tournament",
+  "tournament.restore": "Restore from archive",
+  "tournament.archived": "archived",
+  "tournament.archived_note": "Archived: under “My scoreboards” → “Archived tournaments”.",
+  "tournament.restored": "Back with the current tournaments.",
+  "tournament.archived_list": "Archived tournaments"
 }

@@ -185,3 +185,40 @@ def test_tournament_and_the_one_running_game_rule(system):
     assert r.status_code == 200, r.text
     assert client.get(f"/api/s/{slug}/tournament").json()["games"][1]["active"]
     assert client.post("/api/scoreboards", json={}).status_code == 201
+
+
+@pytest.mark.parametrize("system", [True], indirect=True)
+def test_open_game_is_named_and_tournament_archives(system):
+    """A refused start names the open game (active-games), archiving moves a
+    tournament to the dashboard's archive and is refused while a game runs."""
+    _, client = system
+    open_game = client.post("/api/scoreboards", json={}).json()["slug"]
+    slug = start(client, teams=("A", "B", "C"))["slug"]
+    assert len(client.get("/api/active-games").json()["games"]) == 1   # the banner: one shortcut
+    open_games = client.get("/api/active-games?all=1").json()["games"]
+    blocker = next(g for g in open_games if g["slug"] == open_game)
+    assert blocker["phase"] == "pre_game" and blocker["match_id"] and blocker["revision"] == 0
+    assert all(g["slug"] != slug for g in open_games)   # the waiting tournament is not "open"
+    # Trash the blocker as the tournament page does, then the tournament game starts.
+    r = client.post(f"/api/s/{open_game}/matches/{blocker['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": blocker["revision"], "action": "trash", "data": {}})
+    assert r.status_code == 200
+    g = client.get(f"/api/s/{slug}/tournament").json()["games"][0]
+    play(client, slug, g["match_id"], 1, 0)
+    board = next(b for b in client.get("/api/dashboard").json()["boards"] if b["slug"] == slug)
+    assert board["tournament"]["played"] == 1 and board["tournament"]["archived"] is False
+    # A running game keeps the tournament from being archived.
+    second = client.get(f"/api/s/{slug}/tournament").json()["games"][1]
+    for action in ("activate", "period_start"):
+        s = client.get(f"/api/s/{slug}/matches/{second['match_id']}/state").json()
+        client.post(f"/api/s/{slug}/matches/{second['match_id']}/commands", json={
+            "command_id": str(uuid4()), "expected_revision": s["revision"], "action": action, "data": {}})
+    r = client.put(f"/api/s/{slug}/tournament", json={"archived": True})
+    assert r.status_code == 409 and r.json()["error"] == "finish_first"
+    s = client.get(f"/api/s/{slug}/matches/{second['match_id']}/state").json()
+    client.post(f"/api/s/{slug}/matches/{second['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": s["revision"], "action": "game_end", "data": {}})
+    assert client.put(f"/api/s/{slug}/tournament", json={"archived": True}).json()["archived"] is True
+    board = next(b for b in client.get("/api/dashboard").json()["boards"] if b["slug"] == slug)
+    assert board["tournament"]["archived"] is True and board["tournament"]["played"] == 2
+    assert client.put(f"/api/s/{slug}/tournament", json={"archived": False}).json()["archived"] is False

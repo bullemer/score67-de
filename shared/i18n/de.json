@@ -967,5 +967,21 @@
   "tournament.format.halves": "2 Halbzeiten",
   "tournament.format.quarters": "4 Viertel",
   "tournament.minutes_game": "Minuten pro Spiel",
-  "tournament.minutes_quarter": "Minuten je Viertel"
+  "tournament.minutes_quarter": "Minuten je Viertel",
+  "tournament.back": "Zurück zum Turnier",
+  "tournament.blocked": "Erst dieses offene Spiel erledigen – pro Browser läuft immer nur ein Spiel:",
+  "tournament.blocked.not_started": "nicht gestartet",
+  "tournament.blocked.running": "läuft noch",
+  "tournament.blocked.trash_start": "In den Papierkorb und Turnierspiel starten",
+  "tournament.blocked.open": "Öffnen",
+  "tournament.blocked.note": "Ein laufendes Spiel im Controller beenden, danach hier das Turnierspiel starten.",
+  "tournament.devices.title": "Auf anderen Geräten",
+  "tournament.devices.pin": "PIN:",
+  "tournament.devices.note": "Das Turnier ist auf dem Server gespeichert. Verwalten kann es dieser Browser. Auf einem anderen Handy: Turnier-Link öffnen, „Mit PIN übernehmen“ antippen und die PIN eingeben. Mit E-Mail-Anmeldung (Einstellungen) erscheinen deine Turniere auf jedem Gerät.",
+  "tournament.archive": "Turnier archivieren",
+  "tournament.restore": "Aus dem Archiv holen",
+  "tournament.archived": "archiviert",
+  "tournament.archived_note": "Archiviert: unter „Meine Scoreboards“ → „Archivierte Turniere“.",
+  "tournament.restored": "Wieder bei den aktuellen Turnieren.",
+  "tournament.archived_list": "Archivierte Turniere"
 }
