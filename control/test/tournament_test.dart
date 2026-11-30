@@ -130,6 +130,7 @@ void main() {
       {'name': 'TSV Grün', 'color': '#1d4ed8'},
     ]);
     expect(sent!['periods'], 1);
+    expect(sent!['break_minutes'], 0);
     expect(
       sent!['starts_at'],
       DateTime(2026, 12, 6, 9, 30).millisecondsSinceEpoch,
@@ -241,4 +242,53 @@ void main() {
     expect(calls.last, 'POST /api/s/abc/matches/m2/commands activate');
     expect(went, '/s/abc/control');
   });
+
+  testWidgets('create: halves choice, and a refusal shows its reason', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    Map<String, dynamic>? sent;
+    await tester.pumpWidget(
+      host(
+        TournamentCreatePage(
+          t: (k) => k,
+          language: 'de',
+          clock: () => DateTime(2026, 12, 6, 9, 10),
+          navigate: (_) {},
+          savePin: (_, _) {},
+          api: (path, method, body) async {
+            if (method == 'GET') return {'teams': []};
+            sent = body;
+            throw _Refused('active_scoreboard_exists');
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.minutes_game'), findsOneWidget);
+    await tester.tap(find.text('tournament.format.halves'));
+    await tester.pump();
+    expect(find.text('tournament.minutes'), findsOneWidget);
+    for (final name in ['A', 'B', 'C']) {
+      await tester.enterText(
+        find.byKey(const ValueKey('tournament-new-team')),
+        name,
+      );
+      await tester.tap(find.byKey(const ValueKey('tournament-add-team')));
+      await tester.pump();
+    }
+    await tester.tap(find.byKey(const ValueKey('tournament-create')));
+    await tester.pumpAndSettle();
+    expect(sent!['periods'], 2);
+    expect(find.text('error.active_scoreboard_exists'), findsOneWidget);
+  });
+}
+
+class _Refused implements Exception {
+  final String code;
+  _Refused(this.code);
+  @override
+  String toString() => 'ApiError:$code'; // as main.dart's ApiError
 }

@@ -15,6 +15,11 @@ typedef TournamentApi =
     );
 
 String _two(int v) => v.toString().padLeft(2, '0');
+
+/// The server's error code from an ApiError ("ApiError:active_scoreboard_exists").
+String apiCode(Object error) =>
+    RegExp(r'^ApiError:\s*([a-z_]+)$').firstMatch('$error')?.group(1) ??
+    'generic';
 String clockOf(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
 String dayOf(DateTime d) => '${_two(d.day)}.${_two(d.month)}.${d.year}';
 
@@ -121,7 +126,8 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   final newTeamFocus = FocusNode();
   String sport = 'football', newColor = _colors.first, error = '';
   late DateTime start;
-  int periods = 1, minutes = 10, breakMinutes = 2;
+  // One running game time by default (e.g. 10 minutes), no break between games.
+  int periods = 1, minutes = 10, breakMinutes = 0;
   bool busy = false;
   List<Map<String, dynamic>> saved = [];
 
@@ -273,8 +279,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
       if (mounted) {
         setState(() {
           busy = false;
-          error = e.toString().replaceFirst('ApiError: ', '');
-          if (!error.startsWith(RegExp(r'[a-z_]+$'))) error = 'generic';
+          error = apiCode(e);
         });
       }
     }
@@ -318,6 +323,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         onSelectionChanged: (v) {
           setState(() {
             sport = v.first;
+            if (sport != 'basketball' && periods == 4) periods = 2;
             // Saved teams belong to one sport.
             teams.removeWhere((t) => t['saved_team_id'] != null);
           });
@@ -343,19 +349,34 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         ],
       ),
       heading(t('tournament.format')),
+      // One running game time (no halves) is the usual tournament format.
+      SegmentedButton<int>(
+        key: const ValueKey('tournament-periods'),
+        segments: [
+          ButtonSegment(value: 1, label: Text(t('tournament.format.single'))),
+          ButtonSegment(value: 2, label: Text(t('tournament.format.halves'))),
+          if (sport == 'basketball')
+            ButtonSegment(
+              value: 4,
+              label: Text(t('tournament.format.quarters')),
+            ),
+        ],
+        selected: {periods},
+        onSelectionChanged: (v) => setState(() => periods = v.first),
+      ),
+      const SizedBox(height: 8),
       Wrap(
         spacing: 24,
         runSpacing: 8,
         children: [
           _Stepper(
-            label: t('tournament.periods'),
-            value: periods,
-            min: 1,
-            max: 4,
-            onChanged: (v) => setState(() => periods = v),
-          ),
-          _Stepper(
-            label: t('tournament.minutes'),
+            label: t(
+              periods == 1
+                  ? 'tournament.minutes_game'
+                  : periods == 2
+                  ? 'tournament.minutes'
+                  : 'tournament.minutes_quarter',
+            ),
             value: minutes,
             min: 1,
             max: 60,
@@ -577,10 +598,7 @@ class _TournamentPageState extends State<TournamentPage> {
       });
     } catch (e) {
       if (mounted) {
-        final code = e.toString().replaceFirst('ApiError: ', '');
-        setState(
-          () => error = RegExp(r'^[a-z_]+$').hasMatch(code) ? code : 'generic',
-        );
+        setState(() => error = apiCode(e));
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -619,10 +637,9 @@ class _TournamentPageState extends State<TournamentPage> {
       widget.navigate('/s/${widget.slug}/control');
     } catch (e) {
       if (mounted) {
-        final code = e.toString().replaceFirst('ApiError: ', '');
         setState(() {
           busy = false;
-          error = RegExp(r'^[a-z_]+$').hasMatch(code) ? code : 'generic';
+          error = apiCode(e);
         });
         await load();
       }

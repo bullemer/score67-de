@@ -962,5 +962,10 @@
   "landing.shot.tournament": "Tournament: schedule",
   "landing.shot.tournament.note": "Everyone plays everyone on one day. Drag to reorder, enter results.",
   "landing.shot.standings": "Tournament: standings",
-  "landing.shot.standings.note": "Points, goals and difference are calculated for you and can be shared on WhatsApp."
+  "landing.shot.standings.note": "Points, goals and difference are calculated for you and can be shared on WhatsApp.",
+  "tournament.format.single": "One period",
+  "tournament.format.halves": "2 halves",
+  "tournament.format.quarters": "4 quarters",
+  "tournament.minutes_game": "Minutes per game",
+  "tournament.minutes_quarter": "Minutes per quarter"
 }

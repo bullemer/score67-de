@@ -962,5 +962,10 @@
   "landing.shot.tournament": "Turnier: Spielplan",
   "landing.shot.tournament.note": "Jeder gegen jeden an einem Tag. Reihenfolge per Ziehen ändern, Ergebnisse eintragen.",
   "landing.shot.standings": "Turnier: Tabelle",
-  "landing.shot.standings.note": "Punkte, Tore und Differenz rechnen sich von selbst und lassen sich per WhatsApp teilen."
+  "landing.shot.standings.note": "Punkte, Tore und Differenz rechnen sich von selbst und lassen sich per WhatsApp teilen.",
+  "tournament.format.single": "Durchgehend",
+  "tournament.format.halves": "2 Halbzeiten",
+  "tournament.format.quarters": "4 Viertel",
+  "tournament.minutes_game": "Minuten pro Spiel",
+  "tournament.minutes_quarter": "Minuten je Viertel"
 }
