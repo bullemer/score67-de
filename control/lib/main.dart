@@ -157,9 +157,6 @@ class _Score67State extends State<Score67> {
   /// Players entered on a full upright page: far more rows fit above the keyboard.
   bool teamPageOpen = false;
 
-  /// Settings open as a full page from the ☰ menu (portrait allowed there).
-  bool settingsOpen = false;
-
   /// Team Editor from the ☰ menu: saved teams, edited in landscape.
   bool teamsOpen = false;
   // Bluetooth LED displays driven directly by this phone (Android Chrome).
@@ -170,13 +167,14 @@ class _Score67State extends State<Score67> {
   final ballKey = GlobalKey<BallConsoleState>();
 
   /// Basketball: the classic console (action buttons right, both teams left)
-  /// instead of the one built around ball possession. Kept per browser.
+  /// is the default; the one built around ball possession is chosen in the
+  /// ☰ menu and kept per browser.
   bool classicConsole = savedClassicConsole();
   static bool savedClassicConsole() {
     try {
-      return web.window.localStorage.getItem('score67-console') == 'classic';
+      return web.window.localStorage.getItem('score67-console') != 'ball';
     } catch (_) {
-      return false;
+      return true;
     }
   }
 
@@ -2874,6 +2872,7 @@ class _Score67State extends State<Score67> {
             elapsed: elapsed,
           ),
         ),
+        (t('console.settings_tab'), settingsTab()),
       ],
     );
     if (!ballView) return console;
@@ -4276,6 +4275,24 @@ class _Score67State extends State<Score67> {
     }
   }
 
+  /// Last console tab: this game's settings, and the way to the app's own
+  /// settings (language, LED boards, defaults), so the ☰ menu has none.
+  Widget settingsTab() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Expanded(child: settingsPanel()),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        child: OutlinedButton.icon(
+          key: const ValueKey('app-settings'),
+          onPressed: () => navigate('/settings'),
+          icon: const Icon(Icons.settings_outlined),
+          label: Text(t('console.app_settings')),
+        ),
+      ),
+    ],
+  );
+
   Widget settingsPanel() {
     if (tennis) return tennisSettings();
     syncSettings();
@@ -4634,22 +4651,30 @@ class _Score67State extends State<Score67> {
         PopupMenuItem<String>(enabled: false, child: Text(widget.releaseLabel)),
         // Other controls live in the console tabs (Team, Sharing, LED) and
         // the 🏁 button; settings get a full page, easier in portrait.
+        // Settings live in the console's last tab (game and app settings).
         for (final entry in [
-          if (state['tournament'] == true)
-            ('tournament', Icons.emoji_events_outlined, t('tournament.title')),
+          ('start', Icons.home_outlined, t('menu.start')),
+          ('dashboard', Icons.dashboard_outlined, t('dashboard')),
+          state['tournament'] == true
+              ? (
+                  'tournament',
+                  Icons.emoji_events_outlined,
+                  t('tournament.title'),
+                )
+              : (
+                  'tournament_new',
+                  Icons.emoji_events_outlined,
+                  t('tournament.new'),
+                ),
+          ('viewer', Icons.visibility_outlined, t('viewer')),
+          if (admin && !tennis)
+            ('teams', Icons.groups_outlined, t('teams.editor')),
           if (basketball && admin)
             (
               'view',
               Icons.swap_horiz,
               t(classicConsole ? 'ball.view_new' : 'ball.view_classic'),
             ),
-          if (admin && !tennis)
-            ('teams', Icons.groups_outlined, t('teams.editor')),
-          ('settings', Icons.tune, t('console.settings')),
-          ('app', Icons.settings_outlined, t('app.settings')),
-          ('start', Icons.home_outlined, t('menu.start')),
-          ('dashboard', Icons.dashboard_outlined, t('dashboard')),
-          ('viewer', Icons.visibility_outlined, t('viewer')),
           ('update', Icons.system_update_alt, t('update.title')),
           ('exit', Icons.logout, t('menu.exit')),
         ])
@@ -4670,16 +4695,14 @@ class _Score67State extends State<Score67> {
     switch (kind) {
       case 'tournament':
         navigate('/s/$slug/tournament');
+      case 'tournament_new':
+        navigate('/tournament/new');
       case 'view':
         setClassicConsole(!classicConsole);
       case 'teams':
         setState(() => teamsOpen = true);
       case 'update':
         updateApp();
-      case 'settings':
-        await openSettings();
-      case 'app':
-        navigate('/settings');
       case 'start':
         navigate('/');
       case 'dashboard':
@@ -4696,70 +4719,6 @@ class _Score67State extends State<Score67> {
         navigate('/');
     }
   }
-
-  /// The settings page from the ☰ menu: the landscape lock is released so the
-  /// phone can be turned upright, where the forms are easier to edit.
-  Future<void> openSettings() async {
-    try {
-      web.window.screen.orientation.unlock();
-    } catch (_) {}
-    landscapeRequested = false;
-    setState(() => settingsOpen = true);
-  }
-
-  void closeSettings() {
-    setState(() => settingsOpen = false);
-    // The back tap is a user gesture: lock landscape for the console again.
-    if (liveConsole && !tennis) unawaited(lockLandscape());
-  }
-
-  Widget settingsPage(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Material(
-        color: const Color(0xff0b1018),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: t('back'),
-              icon: const Icon(Icons.arrow_back),
-              onPressed: closeSettings,
-            ),
-            Expanded(
-              child: Text(
-                t('console.settings'),
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-      if (MediaQuery.orientationOf(context) == Orientation.landscape)
-        Container(
-          color: const Color(0xff1e293b),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: [
-              const Icon(Icons.screen_rotation, color: Color(0xffb6f36e)),
-              const SizedBox(width: 10),
-              Expanded(child: Text(t('settings.portrait_hint'))),
-            ],
-          ),
-        ),
-      Expanded(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: settingsPanel(),
-          ),
-        ),
-      ),
-    ],
-  );
 
   /// Choose the players on court (5 basketball, 11 football); the console
   /// shows only them.
@@ -4904,11 +4863,7 @@ class _Score67State extends State<Score67> {
       builder: (context) => Listener(
         // Fullscreen and orientation lock need a user gesture: use the first tap.
         onPointerUp: (_) {
-          if (liveConsole &&
-              !tennis &&
-              !landscapeRequested &&
-              !settingsOpen &&
-              !teamPageOpen) {
+          if (liveConsole && !tennis && !landscapeRequested && !teamPageOpen) {
             unawaited(lockLandscape());
           }
         },
@@ -4955,8 +4910,7 @@ class _Score67State extends State<Score67> {
                   ),
                 ),
           appBar:
-              console(context) ||
-                  ((settingsOpen || teamPageOpen || teamsOpen) && liveConsole)
+              console(context) || ((teamPageOpen || teamsOpen) && liveConsole)
               ? null
               : AppBar(
                   leading: IconButton(
@@ -5004,8 +4958,6 @@ class _Score67State extends State<Score67> {
                 )
               : teamPageOpen && liveConsole
               ? SafeArea(child: teamPage())
-              : settingsOpen && liveConsole
-              ? SafeArea(child: settingsPage(context))
               : console(context)
               ? SafeArea(child: basketballConsole())
               : SafeArea(

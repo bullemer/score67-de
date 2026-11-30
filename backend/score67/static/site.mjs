@@ -27,6 +27,10 @@ export function startSite(onRender) {
       const text = t[el.dataset.i18n];
       if (text != null) el.textContent = text;
     });
+    document.querySelectorAll('[data-i18n-alt]').forEach(el => {
+      const text = t[el.dataset.i18nAlt];
+      if (text != null) el.alt = text;
+    });
     const suffix = lang === 'en' ? '?lang=en' : '';
     document.querySelectorAll('[data-link]').forEach(el => { el.href = `${el.dataset.link}${suffix}`; });
     document.querySelectorAll('.site-nav [data-nav]').forEach(a => {
