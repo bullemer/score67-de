@@ -170,13 +170,14 @@ class _Score67State extends State<Score67> {
   final ballKey = GlobalKey<BallConsoleState>();
 
   /// Basketball: the classic console (action buttons right, both teams left)
-  /// instead of the one built around ball possession. Kept per browser.
+  /// is the default; the one built around ball possession is chosen in the
+  /// ☰ menu and kept per browser.
   bool classicConsole = savedClassicConsole();
   static bool savedClassicConsole() {
     try {
-      return web.window.localStorage.getItem('score67-console') == 'classic';
+      return web.window.localStorage.getItem('score67-console') != 'ball';
     } catch (_) {
-      return false;
+      return true;
     }
   }
 

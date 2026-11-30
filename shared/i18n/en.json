@@ -855,7 +855,7 @@
   "ball.flow_miss2": "2-pointer missed",
   "ball.flow_miss3": "3-pointer missed",
   "ball.view_classic": "Classic view",
-  "ball.view_new": "New view (ball possession)",
+  "ball.view_new": "Ball possession view",
   "two_missed": "2-pointer missed",
   "three_missed": "3-pointer missed",
   "teams.editor": "Team editor",
