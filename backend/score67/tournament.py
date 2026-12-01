@@ -222,10 +222,19 @@ def shootout_of(game, live):
     return list(score) if score else None
 
 
-def resolve(teams, games, lives, points):
+def undecided(game, live):
+    """A knockout game that ended level without a shootout winner (e.g. ended
+    automatically after it was forgotten): its winner must be entered."""
+    r = result_of(game, live)
+    return game.get("stage", "group") != "group" and bool(r) and not winner_of(game, live)
+
+
+def resolve(teams, games, lives, points, conflicts=None):
     """The teams of every knockout game as far as decided: match_id → [home id
     or None, away id or None]. Group games keep their teams, and so does a
-    knockout game that is locked() (later rounds follow who really played)."""
+    knockout game that is locked() (later rounds follow who really played).
+    conflicts (a dict) receives match_id → [home, away] for locked games whose
+    places the current tables would give to other teams."""
     tables = group_tables(teams, games, lives, points)
     index = {g["match_id"]: i for i, g in enumerate(games)}
     knockout = [g for g in games if g.get("stage", "group") != "group"]
@@ -251,6 +260,11 @@ def resolve(teams, games, lives, points):
     for g in sorted(knockout, key=lambda g: (STAGE_ORDER.index(g["stage"]), index[g["match_id"]])):
         if locked(g, lives.get(g["match_id"])):
             out[g["match_id"]] = [g["home"], g["away"]]
+            # The tables changed after it was played: who would belong here now.
+            if conflicts is not None:
+                now = [team(g["slots"][0]), team(g["slots"][1])]
+                if None not in now and now != out[g["match_id"]]:
+                    conflicts[g["match_id"]] = now
         else:
             out[g["match_id"]] = [team(g["slots"][0]), team(g["slots"][1])]
     return out

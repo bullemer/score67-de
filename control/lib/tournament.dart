@@ -986,6 +986,59 @@ class _TournamentPageState extends State<TournamentPage> {
     }
   }
 
+  /// Knockout games that need the organiser: ended level without a winner,
+  /// or played before a group correction gave their places to other teams.
+  List<Map> get attention => games
+      .cast<Map>()
+      .where((g) => g['undecided'] == true || g['conflict'] != null)
+      .toList();
+
+  String conflictNote(Map g) {
+    final teams = (g['conflict'] as List).join(' – ');
+    return t(
+      g['manual'] == true
+          ? 'tournament.conflict_manual'
+          : 'tournament.conflict_played',
+    ).replaceAll('{teams}', teams);
+  }
+
+  Widget attentionCard() => Card(
+    key: const ValueKey('tournament-attention'),
+    color: const Color(0xff3a2a16),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t('tournament.attention'),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          for (final g in attention) ...[
+            const SizedBox(height: 8),
+            Text(
+              '${stageOf(g)}: ${match(g)}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            if (g['undecided'] == true) Text(t('tournament.undecided')),
+            if (g['conflict'] != null) Text(conflictNote(g)),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                key: ValueKey('attention-${g['match_id']}'),
+                onPressed: () {
+                  setState(() => tab = 'schedule');
+                  if (open != g['match_id']) toggleOpen(g);
+                },
+                child: Text(t('tournament.attention_open')),
+              ),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+
   Widget blockerCard() => Card(
     key: const ValueKey('tournament-blockers'),
     color: const Color(0xff3a2a16),
@@ -1088,6 +1141,7 @@ class _TournamentPageState extends State<TournamentPage> {
 
   String status(Map g) {
     if (_running.contains(g['phase'])) return t('tournament.status.live');
+    if (g['undecided'] == true) return t('tournament.status.undecided');
     if (g['manual'] == true) return t('tournament.status.manual');
     if (g['result'] != null) return t('tournament.status.done');
     return t('tournament.status.open');
@@ -1290,6 +1344,16 @@ class _TournamentPageState extends State<TournamentPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (g['undecided'] == true)
+                    Text(
+                      t('tournament.undecided'),
+                      style: const TextStyle(color: Color(0xfffacc15)),
+                    ),
+                  if (g['conflict'] != null)
+                    Text(
+                      conflictNote(g),
+                      style: const TextStyle(color: Color(0xfffacc15)),
+                    ),
                   if (!teamsKnown(g))
                     Text(
                       t('tournament.teams_open'),
@@ -1770,6 +1834,7 @@ class _TournamentPageState extends State<TournamentPage> {
             ),
           ),
         if (blockers.isNotEmpty) blockerCard(),
+        if (admin && attention.isNotEmpty) attentionCard(),
         nowCard(),
         const SizedBox(height: 12),
         SegmentedButton<String>(

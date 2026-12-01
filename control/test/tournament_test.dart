@@ -541,6 +541,65 @@ void main() {
     expect(find.text('🥇 FC Rot'), findsOneWidget);
     expect(find.text('🥈 TSV Grün'), findsOneWidget);
   });
+  testWidgets('knockout games that need the organiser are flagged', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    Map<String, dynamic> knockout(String id, String stage, Map extra) => {
+      'match_id': id,
+      'home': 'a',
+      'away': 'c',
+      'phase': 'finished',
+      'active': false,
+      'revision': 0,
+      'scheduled_at': DateTime(2026, 12, 6, 10, 24).millisecondsSinceEpoch,
+      'score': [0, 0],
+      'result': [0, 0],
+      'manual': false,
+      'stage': stage,
+      'number': 1,
+      'slots': ['1. Gruppe A', '2. Gruppe A'],
+      'undecided': false,
+      ...extra,
+    };
+    final base = sample(firstResult: [1, 0]);
+    final data = {
+      ...base,
+      'games': [
+        ...base['games'] as List,
+        knockout('s', 'sf', {'undecided': true}),
+        knockout('f', 'final', {
+          'result': [2, 1],
+          'manual': true,
+          'conflict': ['SV Blau', 'TSV Grün'],
+        }),
+      ],
+    };
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (_) {},
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async => data,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tournament-attention')), findsOneWidget);
+    expect(find.text('tournament.undecided'), findsOneWidget);
+    expect(find.text('tournament.conflict_manual'), findsOneWidget);
+    expect(find.textContaining('tournament.status.undecided'), findsOneWidget);
+    // "Open game" opens the game with its result entry and the same note.
+    await tester.tap(find.byKey(const ValueKey('attention-s')));
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.undecided'), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('result-save-s')), findsOneWidget);
+  });
 }
 
 class _Refused implements Exception {
