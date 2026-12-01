@@ -940,7 +940,7 @@ class _DashboardState extends State<Dashboard> {
           ],
         ),
         const SizedBox(height: 20),
-        if (boards.isEmpty) Text(t('dashboard.empty')),
+        if (boards.isEmpty && tournaments.isEmpty) Text(t('dashboard.empty')),
         if (boards.isNotEmpty && shownSections.every((k) => count(k) == 0))
           Padding(
             padding: const EdgeInsets.only(bottom: 16),

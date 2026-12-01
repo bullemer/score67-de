@@ -983,5 +983,6 @@
   "tournament.archived": "archiviert",
   "tournament.archived_note": "Archiviert: unter „Meine Scoreboards“ → „Archivierte Turniere“.",
   "tournament.restored": "Wieder bei den aktuellen Turnieren.",
-  "tournament.archived_list": "Archivierte Turniere"
+  "tournament.archived_list": "Archivierte Turniere",
+  "flow.final": "Endstand"
 }
