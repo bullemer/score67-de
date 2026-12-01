@@ -7,3 +7,6 @@
 .t-games .t-time{color:#b5c2d4;font-variant-numeric:tabular-nums}.t-games .t-result{font-weight:800;font-variant-numeric:tabular-nums}
 .t-games li.t-live{background:#1b2938;border-radius:10px}.t-games li.t-live .t-result{color:#ff6b6b}.t-games li.t-done .t-time{text-decoration:none}
 .t-share{margin-top:32px}.t-share a{display:inline-block;padding:12px 18px;border-radius:12px;background:#25d366;color:#08240f;font-weight:700;text-decoration:none}
+.tournament-page h3{margin:24px 0 6px;font-size:18px;color:#b6f36e}
+.t-games .t-match{display:flex;flex-direction:column;gap:2px}.t-stage{color:#b5c2d4;font-size:13px}.t-stage.t-ko{color:#facc15;font-weight:700}
+.t-podium{list-style:none;padding:0;margin:0;display:grid;gap:8px}.t-place{display:flex;gap:12px;align-items:center;font-size:22px;font-weight:800}

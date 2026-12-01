@@ -282,6 +282,7 @@ class TournamentTeam(StrictModel):
     name: str = Field(default="", max_length=60)
     short: str | None = Field(default=None, max_length=SHORT_MAX)
     color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    group: int | None = Field(default=None, ge=0, le=3)   # 0 = A; None = spread evenly
 
 
 class TournamentPoints(StrictModel):
@@ -302,6 +303,9 @@ class CreateTournament(StrictModel):
     tz: int = Field(default=60, ge=-840, le=840)      # minutes east of UTC (browser)
     teams: list[TournamentTeam] = Field(min_length=3, max_length=16)
     location: Location | None = None
+    groups: int = Field(default=1, ge=1, le=4)
+    knockout: int = 0                                  # teams in the first knockout round: 0, 2, 4, 8
+    third_place: bool = False
 
 
 class TournamentUpdate(StrictModel):
@@ -1650,31 +1654,84 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     # --- Tournaments (score67/tournament.py) -------------------------------------
 
-    def tournament_view(db, b, t, request, admin):
-        """Everything the tournament page and the public page show."""
+    def tournament_lives(db, b, t):
+        """match_id → state of every tournament game that still exists."""
         lives = {}
         for g in t.games:
             m = db.get(Match, g["match_id"])
             if m and not m.deleted_at:
                 lives[g["match_id"]] = state(db, b, m.id)
+        return lives
+
+    def placeholder(t, slot, language):
+        return {"name": tournament.slot_label(slot, t.games, language), "short": tournament.slot_short(slot, t.games),
+                "color": "#64748b", "squad": []}
+
+    def refresh_knockout(db, b, t, lives):
+        """Fill in the knockout games' teams as far as decided (groups complete,
+        earlier rounds won). Only games not started yet change: a game that
+        is on keeps its teams. Returns True when something changed."""
+        resolved = tournament.resolve(t.teams, t.games, lives, t.settings["points"])
+        by_id = {team["id"]: team for team in t.teams}
+        games, changed = [], False
+        for g in t.games:
+            want = resolved.get(g["match_id"])
+            m = db.get(Match, g["match_id"])
+            if want is None or [g["home"], g["away"]] == want or not m or m.state.get("phase") != "pre_game":
+                games.append(g)
+                continue
+            s = deepcopy(m.state)
+            for i, side in enumerate(("home", "away")):
+                team = by_id.get(want[i])
+                fill = ({"name": team["name"], "short": team["short"], "color": team["color"], "squad": deepcopy(team["players"])}
+                        if team else placeholder(t, g["slots"][i], b.language))
+                s[side] = {**s[side], **fill}
+            m.state = s
+            m.revision += 1
+            games.append({**g, "home": want[0], "away": want[1]})
+            changed = True
+        if changed:
+            t.games = games
+            lives.update({g["match_id"]: state(db, b, g["match_id"]) for g in games if g["match_id"] in lives})
+        return changed
+
+    def tournament_view(db, b, t, request, admin):
+        """Everything the tournament page and the public page show."""
+        lives = tournament_lives(db, b, t)
+        refresh_knockout(db, b, t, lives)
         games = []
         for g in t.games:
             live = lives.get(g["match_id"]) or {}
             r = tournament.result_of(g, live)
-            games.append({"match_id": g["match_id"], "home": g["home"], "away": g["away"],
-                          "scheduled_at": round(g["scheduled_at"] * 1000), "phase": live.get("phase", "missing"),
-                          "active": b.active_match == g["match_id"], "revision": live.get("revision", 0),
-                          "score": [live["home"]["score"], live["away"]["score"]] if live else None,
-                          "result": [r[0], r[1]] if r else None, "manual": bool(g.get("result"))})
-        rows = tournament.standings(t.teams, t.games, lives, t.settings["points"])
+            stage = g.get("stage", "group")
+            game = {"match_id": g["match_id"], "home": g["home"], "away": g["away"],
+                    "scheduled_at": round(g["scheduled_at"] * 1000), "phase": live.get("phase", "missing"),
+                    "active": b.active_match == g["match_id"], "revision": live.get("revision", 0),
+                    "score": [live["home"]["score"], live["away"]["score"]] if live else None,
+                    "result": [r[0], r[1]] if r else None, "manual": bool(g.get("result")),
+                    "stage": stage, "group": tournament.GROUP_NAMES[g["group"]] if g.get("group") is not None else None,
+                    "label": tournament.stage_label(g, t.games, b.language)}
+            if stage != "group":
+                game["number"] = g["number"]
+                game["slots"] = [tournament.slot_label(slot, t.games, b.language) for slot in g["slots"]]
+                if r and r[0] == r[1]:
+                    won = tournament.winner_of(g, live)
+                    game["winner"] = won
+            games.append(game)
+        groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
+        places = tournament.podium(t.games, lives)
         link = os.getenv("PUBLIC_ORIGIN", str(request.base_url).rstrip("/")) + f"/t/{b.slug}"
         view = {"slug": b.slug, "name": t.name, "sport": t.sport, "starts_at": round(t.starts_at * 1000),
                 "settings": t.settings, "language": b.language, "admin": admin, "link": link,
-                "teams": [{k: team[k] for k in ("id", "name", "short", "color")} for team in t.teams],
-                "games": games, "table": rows, "private": b.private,
-                "archived": bool(t.settings.get("archived_at"))}
+                "teams": [{**{k: team[k] for k in ("id", "name", "short", "color")},
+                           "group": tournament.GROUP_NAMES[team.get("group", 0)]} for team in t.teams],
+                "games": games, "groups": groups, "podium": places,
+                # One table for all teams (the only group's, or every group's rows one after the other).
+                "table": [{**row, "group": group["name"]} for group in groups for row in group["table"]],
+                "private": b.private, "archived": bool(t.settings.get("archived_at"))}
         if admin:
-            view["share"] = tournament.share_texts(t.name, b.language, rows, t.games, t.teams, lives, link, t.settings.get("tz", 60))
+            view["share"] = tournament.share_texts(t.name, b.language, groups, t.games, t.teams, lives, link,
+                                                   t.settings.get("tz", 60), places)
         return view
 
     def tournament_of(db, slug):
@@ -1735,6 +1792,13 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                            for p in (saved.players or []) if p.get("number") or p.get("name")]
                 teams.append({"id": str(uuid4()), "name": team_name, "short": short.upper(), "color": color.lower(),
                               "saved_team_id": saved.id, "players": players})
+            # Groups: as chosen, otherwise spread in turn (A, B, A, B, ...).
+            for i, (entry, team) in enumerate(zip(body.teams, teams)):
+                team["group"] = (entry.group if entry.group is not None else i % body.groups) if body.groups > 1 else 0
+            members = [[i for i, team in enumerate(teams) if team["group"] == g] for g in range(body.groups)]
+            problem = tournament.knockout_error(body.groups, [len(m) for m in members], body.knockout, body.third_place)
+            if problem:
+                raise HTTPException(422, problem)
             slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
             while db.get(Board, slug):
                 slug = "".join(secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(10))
@@ -1744,20 +1808,34 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             db.add(b)
             db.flush()
             settings = {"periods": body.periods, "minutes": body.minutes, "break_minutes": body.break_minutes,
-                        "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz}
+                        "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz,
+                        "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place}
             starts_at = body.starts_at / 1000
+            plan = tournament.group_order(members)
+            knockout = tournament.knockout_plan(body.groups, body.knockout, body.third_place)
             games = []
-            times = tournament.game_times(starts_at, settings, len(teams) * (len(teams) - 1) // 2)
-            for (h, a), at in zip(tournament.round_robin(len(teams)), times):
+            times = tournament.game_times(starts_at, settings, len(plan) + len(knockout))
+            for (h, a, g), at in zip(plan, times):
                 s = initial_state(body.periods, body.minutes, body.sport)
                 for side, team in (("home", teams[h]), ("away", teams[a])):
                     s[side].update(name=team["name"], short=team["short"], color=team["color"], squad=deepcopy(team["players"]))
                 m = Match(id=str(uuid4()), slug=slug, state=s, created_at=now, scheduled_at=at)
                 db.add(m)
-                games.append({"match_id": m.id, "home": teams[h]["id"], "away": teams[a]["id"], "result": None, "scheduled_at": at})
+                games.append({"match_id": m.id, "home": teams[h]["id"], "away": teams[a]["id"], "result": None, "scheduled_at": at,
+                              "stage": "group", **({"group": g} if body.groups > 1 else {})})
+            t = Tournament(slug=slug, name=name, sport=body.sport, starts_at=starts_at, settings=settings,
+                           teams=teams, games=games, created_at=now, updated_at=now)
+            for i, (ko, at) in enumerate(zip(knockout, times[len(plan):])):
+                t.games = [*t.games, {"match_id": str(uuid4()), "home": None, "away": None, "result": None, "scheduled_at": at,
+                                      "stage": ko["stage"], "number": ko["number"], "ko": i, "slots": ko["slots"]}]
+            for g in t.games[len(plan):]:
+                s = initial_state(body.periods, body.minutes, body.sport)
+                for i, side in enumerate(("home", "away")):
+                    s[side].update(**placeholder(t, g["slots"][i], body.language))
+                db.add(Match(id=g["match_id"], slug=slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
+            games = t.games
             b.active_match = games[0]["match_id"]
-            db.add(Tournament(slug=slug, name=name, sport=body.sport, starts_at=starts_at, settings=settings,
-                              teams=teams, games=games, created_at=now, updated_at=now))
+            db.add(t)
             grant(db, slug, request, response, "Browser")
             db.commit()
             return {"slug": slug, "pin": pin, "games": len(games)}
@@ -1804,8 +1882,10 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             retime(t)
             sync_schedule(db, t)
             t.updated_at = time.time()
+            # The view fills in knockout teams: committed with it.
+            view = tournament_view(db, b, t, request, True)
             db.commit()
-            return tournament_view(db, b, t, request, True)
+            return view
 
     @app.put("/api/s/{slug}/tournament/result")
     def tournament_result(slug: str, body: TournamentResult, request: Request):
@@ -1817,13 +1897,22 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             authorize(db, slug, request)
             b = board(db, slug)
             t = tournament_of(db, slug)
-            if body.match_id not in [g["match_id"] for g in t.games]:
+            game = next((g for g in t.games if g["match_id"] == body.match_id), None)
+            if not game:
                 raise HTTPException(404, "not_found")
+            if game.get("stage", "group") != "group" and body.home is not None:
+                if None in (game["home"], game["away"]):
+                    raise HTTPException(409, "teams_open")
+                if body.home == body.away:
+                    # A knockout game needs a winner: enter it with the penalties (e.g. 5:4).
+                    raise HTTPException(422, "draw_not_allowed")
             result = None if body.home is None else {"home": body.home, "away": body.away}
             t.games = [{**g, "result": result} if g["match_id"] == body.match_id else g for g in t.games]
             t.updated_at = time.time()
+            # The view fills in knockout teams: committed with it.
+            view = tournament_view(db, b, t, request, True)
             db.commit()
-            return tournament_view(db, b, t, request, True)
+            return view
 
     @app.post("/api/s/{slug}/tournament/led")
     def tournament_led(slug: str, body: TournamentLed, request: Request):
@@ -1834,9 +1923,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             t = tournament_of(db, slug)
             if not b.active_match:
                 raise HTTPException(409, "no_match")
-            lives = {g["match_id"]: state(db, b, g["match_id"]) for g in t.games if db.get(Match, g["match_id"])}
-            rows = tournament.standings(t.teams, t.games, lives, t.settings["points"])
-            text = tournament.led_texts(b.language, rows, t.games, t.teams, lives)[body.show]
+            lives = tournament_lives(db, b, t)
+            refresh_knockout(db, b, t, lives)
+            groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
+            text = tournament.led_texts(b.language, groups, t.games, t.teams, lives, tournament.podium(t.games, lives))[body.show]
+            db.commit()
             # Long enough to scroll through about twice (8 px per character at ~12 px/s).
             seconds = max(10, min(60, len(text) * 8 * 2 // 12))
             return led_messages.create(slug, state(db, b), [], kind="text", text=text, seconds=seconds)
@@ -1907,6 +1998,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                         raise HTTPException(409, "finish_first")
                     if m.archived_at or m.trashed_at:
                         raise HTTPException(409, "restore_first")
+                    if (tour := db.get(Tournament, slug)) and m.state["phase"] == "pre_game":
+                        # A knockout game starts once both of its teams are known.
+                        refresh_knockout(db, b, tour, tournament_lives(db, b, tour))
+                        if any(g["match_id"] == m.id and None in (g["home"], g["away"]) for g in tour.games):
+                            raise HTTPException(409, "teams_open")
                     if m.state["phase"] != "finished":
                         require_free_device(db, request, slug)
                     b.active_match = m.id

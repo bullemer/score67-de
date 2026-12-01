@@ -96,17 +96,25 @@ panel over USB. Open `pio device monitor -b 115200`, type `panel64` followed
 by Enter, and wait for the board to restart. `panel32` selects 64×32 and
 `panel128` selects two side-by-side 64×64 modules. These settings persist.
 
-## Breakout over BLE
+## Arcade over BLE (Breakout, Shooter)
 
-The board advertises the BLE game automatically. Open `/static/breakout.html` on score67.de in a browser with
-Web Bluetooth support and connect to **Score67 BLE Test**. Hold the left or
-right button (or use the arrow keys) to move the paddle. Clear all bricks;
-you have three lives. The game restarts after a win or loss, pauses when the
-controller disconnects, returning the display to the scoreboard or idle screen.
-The idle screen alternates the welcome message with the pairing code every ten
-seconds. Web Bluetooth
-requires HTTPS (or localhost) and a supported browser/device. BLE operation and
-performance alongside Wi-Fi still need testing on the physical panel.
+The board advertises the BLE game automatically as **Score67 BLE Test**.
+Connect a pad: the BLE Joystick Pro app, or `/static/breakout.html` on
+score67.de in a browser with Web Bluetooth (HTTPS, Chrome/Edge/Android). The
+game menu opens: **BREAKOUT**, **SHOOTER**, **SCORE67**. Up/Down choose,
+Select starts, Back returns to the menu; left/right (held, or arrow keys) move.
+
+Switching between scoreboard and games, without reconnecting:
+
+- Menu → **SCORE67**: the scoreboard comes back, the pads stay connected
+  (the board shows "ANY PAD BUTTON = GAMES" for four seconds).
+- Any pad button (Up, Down, Select, Back): the game menu again.
+- Disconnecting the pad also returns to the scoreboard or idle screen.
+- Serial: `games` opens the menu, `board` the scoreboard (pads connected).
+
+The idle screen alternates the welcome message with the pairing code every
+ten seconds. BLE operation alongside Wi-Fi still needs a longer test on the
+physical panel.
 
 ## 2 × 2 board of four panels (verified 2026-11-30)
 

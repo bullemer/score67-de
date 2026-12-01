@@ -1,7 +1,7 @@
-#include "galaga.h"
+#include "shooter.h"
 #include <algorithm>
 
-void Galaga::reset(int width, int height, uint32_t now) {
+void Shooter::reset(int width, int height, uint32_t now) {
   width_=width; height_=height; ship_=width/2;
   for (auto &shot : shots_) shot.y=-1;
   enemyX_=0; direction_=1; lives_=3; remaining_=24;
@@ -9,7 +9,7 @@ void Galaga::reset(int width, int height, uint32_t now) {
   for (bool &enemy : enemies_) enemy=true;
   last_=lastMove_=now; lastFire_=0; restartAt_=0;
 }
-void Galaga::update(uint32_t now, int position, bool fire) {
+void Shooter::update(uint32_t now, int position, bool fire) {
   ship_=2 + position * (width_-5) / 100;
   if (restartAt_) {
     if (static_cast<int32_t>(now-restartAt_) >= 0) reset(width_,height_,now);
@@ -66,7 +66,7 @@ void Galaga::update(uint32_t now, int position, bool fire) {
     }
   }
 }
-void Galaga::draw(Canvas &c) const {
+void Shooter::draw(Canvas &c) const {
   int spacing=(width_-12)/8;
   for(int i=0;i<24;i++) if(enemies_[i] && i!=diver_) {
     int x=6+(i%8)*spacing+enemyX_, y=3+(i/8)*4;
