@@ -1236,8 +1236,9 @@ class _TournamentPageState extends State<TournamentPage> {
     );
     final r = g['result'] as List?, score = g['score'] as List?;
     final live = _running.contains(g['phase']);
+    final pens = g['shootout'] as List?;
     final shown = r != null
-        ? '${r[0]}:${r[1]}'
+        ? '${r[0]}:${r[1]}${pens == null ? '' : ' (${t('shootout.result').replaceAll('{h}', '${pens[0]}').replaceAll('{a}', '${pens[1]}')})'}'
         : live && score != null
         ? '${score[0]}:${score[1]}'
         : '';

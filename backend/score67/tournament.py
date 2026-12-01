@@ -206,9 +206,26 @@ def winner_of(game, live):
     return None
 
 
+def locked(game, live):
+    """A knockout game whose teams no longer change: it has been started or
+    its result was entered. A late group correction must not move a played
+    game (or the result entered for it) to other teams."""
+    return bool(game.get("result")) or (live or {}).get("phase") not in (None, "pre_game")
+
+
+def shootout_of(game, live):
+    """[home, away] penalties of a game decided by a shootout, else None."""
+    r = result_of(game, live)
+    if not r or r[2] != "game" or not (live or {}).get("shootout"):
+        return None
+    score = live["shootout"].get("score")
+    return list(score) if score else None
+
+
 def resolve(teams, games, lives, points):
     """The teams of every knockout game as far as decided: match_id → [home id
-    or None, away id or None]. Group games keep their teams."""
+    or None, away id or None]. Group games keep their teams, and so does a
+    knockout game that is locked() (later rounds follow who really played)."""
     tables = group_tables(teams, games, lives, points)
     index = {g["match_id"]: i for i, g in enumerate(games)}
     knockout = [g for g in games if g.get("stage", "group") != "group"]
@@ -232,7 +249,10 @@ def resolve(teams, games, lives, points):
         return sides[0] if won == "home" else sides[1]
 
     for g in sorted(knockout, key=lambda g: (STAGE_ORDER.index(g["stage"]), index[g["match_id"]])):
-        out[g["match_id"]] = [team(g["slots"][0]), team(g["slots"][1])]
+        if locked(g, lives.get(g["match_id"])):
+            out[g["match_id"]] = [g["home"], g["away"]]
+        else:
+            out[g["match_id"]] = [team(g["slots"][0]), team(g["slots"][1])]
     return out
 
 
@@ -292,13 +312,13 @@ WORDS = {
     "de": {"table": "Tabelle", "schedule": "Spielplan", "next": "Nächste Spiele", "live": "Live", "pts": "Pkt.",
            "led_table": "TABELLE", "led_next": "NAECHSTE", "none": "Keine offenen Spiele.",
            "group": "Gruppe {group}", "slot_group": "{rank}. Gruppe {group}", "slot_winner": "Sieger {game}",
-           "slot_loser": "Verlierer {game}", "winner": "Turniersieger",
+           "slot_loser": "Verlierer {game}", "winner": "Turniersieger", "pens": "{h}:{a} i. E.",
            "stage": {"qf": "Viertelfinale", "sf": "Halbfinale", "third": "Spiel um Platz 3", "final": "Finale"},
            "stage_short": {"qf": "VF", "sf": "HF", "third": "P3", "final": "Finale"}},
     "en": {"table": "Standings", "schedule": "Schedule", "next": "Next games", "live": "Live", "pts": "pts",
            "led_table": "TABLE", "led_next": "NEXT", "none": "No games left.",
            "group": "Group {group}", "slot_group": "{rank}. Group {group}", "slot_winner": "Winner {game}",
-           "slot_loser": "Loser {game}", "winner": "Winner",
+           "slot_loser": "Loser {game}", "winner": "Winner", "pens": "{h}–{a} on pens",
            "stage": {"qf": "Quarter-final", "sf": "Semi-final", "third": "Third place", "final": "Final"},
            "stage_short": {"qf": "QF", "sf": "SF", "third": "3rd", "final": "Final"}},
 }
@@ -324,7 +344,8 @@ def share_texts(name, language, groups, games, teams, lives, link, tz_minutes, p
         r = result_of(g, lives.get(g["match_id"]))
         live = lives.get(g["match_id"]) or {}
         if r:
-            score = f" {r[0]}:{r[1]}"
+            pens = shootout_of(g, live)
+            score = f" {r[0]}:{r[1]}" + (f" ({w['pens'].format(h=pens[0], a=pens[1])})" if pens else "")
         elif live.get("phase") in ("period_running", "break", "shootout"):
             score = f" {live['home']['score']}:{live['away']['score']} ({w['live']})"
         else:

@@ -1007,6 +1007,7 @@
   "tournament.show_all": "Show all {n}",
   "tournament.no_match": "No saved team found – add it below as a new team.",
   "error.teams_open": "The teams of this game are not known yet.",
+  "error.knockout_draw": "Knockout game: a draw has no winner – play extra time or a penalty shootout first.",
   "error.draw_not_allowed": "A knockout game needs a winner – please enter the score after penalties or overtime.",
   "error.knockout_format": "This knockout round does not fit the groups.",
   "error.group_too_small": "Every group needs at least 2 teams (3 with only one group)."
