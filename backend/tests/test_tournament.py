@@ -222,3 +222,99 @@ def test_open_game_is_named_and_tournament_archives(system):
     board = next(b for b in client.get("/api/dashboard").json()["boards"] if b["slug"] == slug)
     assert board["tournament"]["archived"] is True and board["tournament"]["played"] == 2
     assert client.put(f"/api/s/{slug}/tournament", json={"archived": False}).json()["archived"] is False
+
+
+def test_knockout_plans_and_formats():
+    plan = tournament.knockout_plan(2, 8, True)
+    assert [(g["stage"], g["number"]) for g in plan] == [("qf", 1), ("qf", 2), ("qf", 3), ("qf", 4),
+                                                         ("sf", 1), ("sf", 2), ("third", 1), ("final", 1)]
+    assert plan[4]["slots"] == [{"winner": 0}, {"winner": 1}] and plan[6]["slots"] == [{"loser": 4}, {"loser": 5}]
+    # Every group place goes to exactly one first-round game.
+    for (groups, size), pairs in tournament.SEEDS.items():
+        places = sorted(p for pair in pairs for p in pair)
+        assert places == sorted((g, r) for g in range(groups) for r in range(1, size // groups + 1))
+    assert tournament.knockout_plan(1, 0, False) == []
+    assert tournament.knockout_error(1, [5], 4, True) is None
+    assert tournament.knockout_error(2, [3, 3], 8, False) == "knockout_format"   # 4 per group from 3 teams
+    assert tournament.knockout_error(3, [3, 3, 3], 4, False) == "knockout_format"
+    assert tournament.knockout_error(2, [4, 1], 0, False) == "group_too_small"
+    assert tournament.knockout_error(1, [4], 2, True) == "knockout_format"       # no semi-finals, no third place
+    order = tournament.group_order([[0, 2, 4], [1, 3, 5]])
+    assert [g for _, _, g in order] == [0, 1, 0, 1, 0, 1]
+
+
+def enter(client, slug, game, home, away):
+    r = client.put(f"/api/s/{slug}/tournament/result", json={"match_id": game["match_id"], "home": home, "away": away})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_groups_then_semis_third_and_final(system):
+    _, client = system
+    names = ("A1", "B1", "A2", "B2", "A3", "B3")   # spread in turn: A, B, A, B, ...
+    created = start(client, teams=names, groups=2, knockout=4, third_place=True)
+    slug = created["slug"]
+    assert created["games"] == 3 + 3 + 4
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    assert [team["group"] for team in t["teams"]] == ["A", "B"] * 3
+    assert [g["stage"] for g in t["games"]] == ["group"] * 6 + ["sf", "sf", "third", "final"]
+    assert [g["group"] for g in t["games"][:6]] == ["A", "B"] * 3
+    sf1, sf2, third, final = t["games"][6:]
+    assert sf1["home"] is None and sf1["slots"] == ["1. Gruppe A", "2. Gruppe B"] and final["slots"] == ["Sieger HF 1", "Sieger HF 2"]
+    assert [g["name"] for g in t["groups"]] == ["A", "B"] and len(t["table"]) == 6
+    placeholder = client.get(f"/api/s/{slug}/matches/{sf1['match_id']}/state").json()
+    assert placeholder["home"]["name"] == "1. Gruppe A" and placeholder["home"]["short"] == "A1"
+    # Not before the teams are known.
+    s = client.get(f"/api/s/{slug}/matches/{sf1['match_id']}/state").json()
+    r = client.post(f"/api/s/{slug}/matches/{sf1['match_id']}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": s["revision"], "action": "activate", "data": {}})
+    assert r.status_code == 409 and r.json()["error"] == "teams_open"
+    assert client.put(f"/api/s/{slug}/tournament/result", json={"match_id": sf1["match_id"], "home": 1, "away": 0}).status_code == 409
+    # Group games: the team named first wins every game it plays (A1 > A2 > A3, B1 > B2 > B3).
+    ids = {team["name"]: team["id"] for team in t["teams"]}
+    rank = {team["id"]: team["name"] for team in t["teams"]}
+    for g in t["games"][:6]:
+        home_better = rank[g["home"]] < rank[g["away"]]
+        t = enter(client, slug, g, 2 if home_better else 0, 0 if home_better else 2)
+    sf1, sf2, third, final = t["games"][6:]
+    assert (sf1["home"], sf1["away"]) == (ids["A1"], ids["B2"]) and (sf2["home"], sf2["away"]) == (ids["B1"], ids["A2"])
+    game = client.get(f"/api/s/{slug}/matches/{sf1['match_id']}/state").json()
+    assert game["home"]["name"] == "A1" and game["away"]["name"] == "B2"
+    assert final["home"] is None
+    # A knockout game needs a winner.
+    assert client.put(f"/api/s/{slug}/tournament/result", json={"match_id": sf1["match_id"], "home": 1, "away": 1}).status_code == 422
+    t = enter(client, slug, sf1, 0, 1)      # B2 beats A1
+    t = enter(client, slug, sf2, 3, 1)      # B1 beats A2
+    third, final = t["games"][8:]
+    assert (third["home"], third["away"]) == (ids["A1"], ids["A2"]) and (final["home"], final["away"]) == (ids["B2"], ids["B1"])
+    t = enter(client, slug, third, 2, 0)
+    assert t["podium"] == []
+    # The final is scored in the console.
+    play(client, slug, final["match_id"], 1, 2)
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    assert t["podium"] == [ids["B1"], ids["B2"], ids["A1"]]
+    assert "🥇 B1" in t["share"]["table"] and "Gruppe A\n1. A1" in t["share"]["table"]
+    assert "Finale: B2 – B1 1:2" in t["share"]["schedule"]
+    assert client.post(f"/api/s/{slug}/tournament/led", json={"show": "table"}).status_code == 200
+    assert client.get(f"/api/s/{slug}/led").json()["msg"]["text"].startswith("TABELLE 1 B1 2 B2 3 A1")
+    # Group results changed after the semi-finals were played: played games keep their teams.
+    t = enter(client, slug, t["games"][0], 0, 9)
+    assert (t["games"][6]["home"], t["games"][6]["away"]) == (ids["A1"], ids["B2"])
+
+
+def test_one_group_final_and_bad_formats(system):
+    _, client = system
+    slug = start(client, teams=("A", "B", "C"), knockout=2)["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    assert [g["stage"] for g in t["games"]] == ["group"] * 3 + ["final"]
+    assert t["games"][3]["slots"] == ["1. Gruppe A", "2. Gruppe A"] and t["groups"][0]["name"] == ""
+    for g in t["games"][:3]:
+        t = enter(client, slug, g, 1, 0)
+    final = t["games"][3]
+    assert None not in (final["home"], final["away"])
+    body = {"name": "Cup", "starts_at": int(time.time() * 1000), "teams": [{"name": n} for n in "ABCDEF"]}
+    assert client.post("/api/tournaments", json={**body, "groups": 2, "knockout": 8}).json()["error"] == "knockout_format"
+    assert client.post("/api/tournaments", json={**body, "groups": 3, "knockout": 0}).status_code == 201
+    chosen = {**body, "groups": 2, "teams": [{"name": n, "group": 0 if n < "D" else 1} for n in "ABCDEF"]}
+    slug = client.post("/api/tournaments", json=chosen).json()["slug"]
+    assert [team["group"] for team in client.get(f"/api/s/{slug}/tournament").json()["teams"]] == list("AAABBB")

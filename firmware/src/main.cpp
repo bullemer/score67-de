@@ -2,7 +2,10 @@
 // the scoreboard (render.cpp). Buttons: DOWN short = show the connection
 // code for 10 s during a game; UP held 5 s = Wi-Fi setup hotspot; UP + DOWN
 // held 10 s = factory reset (new display, new code).
-// Serial (115200): ? status, c code, w portal, r factory reset, panel32/panel64/panel128/panel2x2 (4 x 64x32)/panel2x2-64 (4 x 64x64),
+// Arcade: a Bluetooth pad (BLE Joystick Pro, or /static/breakout.html) opens
+// the game menu; its "SCORE67" entry shows the scoreboard again with the pad
+// still connected, and any pad button brings the menu back.
+// Serial (115200): ? status, c code, w portal, r factory reset, games / board (arcade menu / scoreboard), panel32/panel64/panel128/panel2x2 (4 x 64x32)/panel2x2-64 (4 x 64x64),
 // tiles TL,TR,BL,BR (2x2 chain order, * = upside down), power <mA per panel> (2x2 only, 0 = off), depth <1..6>, fps, t1..t9 (t0 off; t9 = chain order).
 #include <Arduino.h>
 #include <Adafruit_Protomatter.h>
@@ -14,7 +17,7 @@
 #include "intro.h"
 #include "ble_test.h"
 #include "breakout.h"
-#include "galaga.h"
+#include "shooter.h"
 #include "render.h"
 #include "tables.h"
 #include "logos_big.h"
@@ -134,11 +137,15 @@ struct PanelCanvas : Canvas {
 } canvas;
 
 Breakout breakout;
-Galaga galaga;
+Shooter shooter;
 enum class ArcadeScreen { MENU, GAME };
 ArcadeScreen arcadeScreen = ArcadeScreen::MENU;
 int arcadeSelection = 0;
 int arcadeGame = 0;
+// "SCORE67" in the arcade menu: the scoreboard comes back, the pads stay
+// connected, and any pad button (or Back) opens the game menu again.
+bool arcadeParked = false;
+uint32_t arcadeHintUntil = 0;
 Feed feed;
 uint32_t received = 0;        // millis() when the current feed arrived (clock, scrolling)
 uint32_t showCodeUntil = 0;   // DOWN pressed during a game: the code instead of the score
@@ -374,6 +381,8 @@ void loop() {
       }
       else if (line == "ble" || line == "breakout") { breakout.reset(panelWidth, panelHeight, now); BleTest::start(); }
       else if (line == "ble0" && BleTest::active()) BleTest::stop();
+      else if (line == "games") { arcadeParked = false; arcadeScreen = ArcadeScreen::MENU; }   // pads connected: game menu
+      else if (line == "board") arcadeParked = true;                                         // pads connected: scoreboard
       else if (line == "w") { net.startPortal(); feed = Feed(); }
       else if (line.startsWith("depth ")) {
         // depth <1..6>: colour bit planes on the 2x2 board, applied after a restart
@@ -447,38 +456,56 @@ void loop() {
   if (testPattern) { drawTest(now); present(); return; }
   static bool gameWasConnected = false;
   bool gameConnected = BleTest::connected();
-  if (gameConnected && !gameWasConnected) { arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; }
+  if (gameConnected && !gameWasConnected) { arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeParked = false; }
   gameWasConnected = gameConnected;
-  if (gameConnected) {
+  if (gameConnected && arcadeParked) {
+    // Scoreboard on, pads still connected: any pad button opens the games again.
+    char command = BleTest::takeCommand();
+    if (command) { arcadeParked = false; arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeHintUntil = 0; }
+  }
+  if (gameConnected && !arcadeParked) {
     char command = BleTest::takeCommand();
     if (arcadeScreen == ArcadeScreen::MENU) {
       if (command == 'A') arcadeSelection = (arcadeSelection + 2) % 3;
       if (command == 'C') arcadeSelection = (arcadeSelection + 1) % 3;
       if (command == 'E') {
-        if (arcadeSelection == 2) { BleTest::disconnectAll(); present(); return; }
-        arcadeGame = arcadeSelection;
-        if (arcadeGame == 0) breakout.reset(panelWidth, panelHeight, now);
-        else galaga.reset(panelWidth, panelHeight, now);
-        arcadeScreen = ArcadeScreen::GAME;
+        if (arcadeSelection == 2) {
+          // Back to the scoreboard; a short hint says how to get the games back.
+          arcadeParked = true; arcadeHintUntil = now + 4000;
+        } else {
+          arcadeGame = arcadeSelection;
+          if (arcadeGame == 0) breakout.reset(panelWidth, panelHeight, now);
+          else shooter.reset(panelWidth, panelHeight, now);
+          arcadeScreen = ArcadeScreen::GAME;
+        }
       }
-      if (arcadeScreen == ArcadeScreen::MENU) {
+      if (!arcadeParked && arcadeScreen == ArcadeScreen::MENU) {
+        int top = (panelHeight - 32) / 2;   // the four lines in the middle of a 64-high board
         char countLine[24]; snprintf(countLine, sizeof countLine, "PADS %d P1", BleTest::controllers());
-        centred(countLine, 1, COLOR_DIM);
-        centred(arcadeSelection == 0 ? "> BREAKOUT" : "  BREAKOUT", 9, COLOR_TEXT);
-        centred(arcadeSelection == 1 ? "> GALAGA" : "  GALAGA", 17, COLOR_TEXT);
-        centred(arcadeSelection == 2 ? "> EXIT" : "  EXIT", 25, COLOR_TEXT);
+        centred(countLine, top + 1, COLOR_DIM);
+        centred(arcadeSelection == 0 ? "> BREAKOUT" : "  BREAKOUT", top + 9, COLOR_TEXT);
+        centred(arcadeSelection == 1 ? "> SHOOTER" : "  SHOOTER", top + 17, COLOR_TEXT);
+        centred(arcadeSelection == 2 ? "> SCORE67" : "  SCORE67", top + 25, COLOR_TEXT);
         present(); return;
       }
     } else if (command == 'F') { arcadeScreen = ArcadeScreen::MENU; present(); return; }
-    if (arcadeGame == 0) {
-      breakout.update(now, BleTest::position(), true); breakout.draw(canvas);
-      if (!breakout.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
-      else if (!breakout.lives()) centred("GAME OVER", panelHeight / 2, COLOR_TEXT);
-    } else {
-      galaga.update(now, BleTest::position(), command == 'E' || command == 'e'); galaga.draw(canvas);
-      if (!galaga.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
-      else if (!galaga.lives()) centred("GAME OVER", panelHeight / 2, COLOR_TEXT);
+    if (!arcadeParked) {
+      if (arcadeGame == 0) {
+        breakout.update(now, BleTest::position(), true); breakout.draw(canvas);
+        if (!breakout.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
+        else if (!breakout.lives()) centred("GAME OVER", panelHeight / 2, COLOR_TEXT);
+      } else {
+        shooter.update(now, BleTest::position(), command == 'E' || command == 'e'); shooter.draw(canvas);
+        if (!shooter.remaining()) centred("YOU WIN", panelHeight / 2, COLOR_TEXT);
+        else if (!shooter.lives()) centred("GAME OVER", panelHeight / 2, COLOR_TEXT);
+      }
+      present(); return;
     }
+  }
+  if (gameConnected && now < arcadeHintUntil) {
+    centred("ANY PAD", panelHeight / 2 - 9, COLOR_DIM);
+    centred("BUTTON =", panelHeight / 2 - 1, COLOR_DIM);
+    centred("GAMES", panelHeight / 2 + 7, COLOR_TEXT);
     present(); return;
   }
   if (st.state == NetState::PORTAL) {

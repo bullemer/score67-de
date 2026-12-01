@@ -384,6 +384,163 @@ void main() {
     expect(calls.last, 'PUT /api/s/abc/tournament {archived: true}');
     expect(find.byKey(const ValueKey('done-archive')), findsNothing);
   });
+
+  testWidgets('create: search saved teams, groups, knockout and third place', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 3200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    Map<String, dynamic>? sent;
+    await tester.pumpWidget(
+      host(
+        TournamentCreatePage(
+          t: (k) => k,
+          language: 'de',
+          clock: () => DateTime(2026, 12, 6, 9, 10),
+          navigate: (_) {},
+          savePin: (_, _) {},
+          api: (path, method, body) async {
+            if (path == '/api/teams?sport=football') {
+              return {
+                'teams': [
+                  for (var i = 1; i <= 15; i++)
+                    {'id': 's$i', 'name': 'Team $i', 'color': '#c8102e'},
+                ],
+              };
+            }
+            if (method == 'GET') return {'boards': []};
+            sent = body;
+            return {'slug': 'new1', 'pin': '123456', 'games': 10};
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 15 saved teams: the first 12 and "show all", plus a search.
+    expect(find.text('Team 12'), findsOneWidget);
+    expect(find.text('Team 13'), findsNothing);
+    await tester.enterText(
+      find.byKey(const ValueKey('tournament-search')),
+      '13',
+    );
+    await tester.pump();
+    expect(find.text('Team 13'), findsOneWidget);
+    expect(find.text('Team 1'), findsNothing);
+    await tester.tap(find.text('Team 13'));
+    await tester.enterText(
+      find.byKey(const ValueKey('tournament-search')),
+      'zzz',
+    );
+    await tester.pump();
+    expect(find.text('tournament.no_match'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('tournament-search')), '');
+    await tester.pump();
+    for (final n in ['Team 1', 'Team 2', 'Team 3', 'Team 4', 'Team 5']) {
+      await tester.tap(find.text(n));
+      await tester.pump();
+    }
+    // Two groups: spread A, B, A, B, ...; semi-finals need 2 per group.
+    await tester.tap(find.text('2'));
+    await tester.pumpAndSettle();
+    expect(find.text('A'), findsNWidgets(3));
+    expect(find.text('B'), findsNWidgets(3));
+    await tester.tap(find.byKey(const ValueKey('knockout-4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tournament-third')));
+    await tester.pumpAndSettle();
+    // Quarter-finals need 4 per group: not possible with 3.
+    final quarter = tester.widget<ChoiceChip>(
+      find.byKey(const ValueKey('knockout-8')),
+    );
+    expect(quarter.onSelected, isNull);
+    // Move the last team (group B) to group A.
+    await tester.ensureVisible(find.byKey(const ValueKey('team-group-5')));
+    await tester.tap(find.byKey(const ValueKey('team-group-5')));
+    await tester.pumpAndSettle();
+    expect(find.text('A'), findsNWidgets(4));
+    await tester.ensureVisible(find.byKey(const ValueKey('tournament-create')));
+    await tester.tap(find.byKey(const ValueKey('tournament-create')));
+    await tester.pumpAndSettle();
+    expect(sent!['groups'], 2);
+    expect(sent!['knockout'], 4);
+    expect(sent!['third_place'], true);
+    expect([for (final t in sent!['teams']) t['group']], [0, 1, 0, 1, 0, 0]);
+    expect(sent!['teams'][0], {'saved_team_id': 's13', 'group': 0});
+  });
+
+  testWidgets('knockout games: open teams, group tables and podium', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    var decided = false;
+    Map<String, dynamic> data() {
+      final base = sample(firstResult: [1, 0]);
+      final games = List<Map<String, dynamic>>.from(base['games'] as List);
+      games[1] = {
+        ...games[1],
+        'result': [2, 2],
+      };
+      games.add({
+        'match_id': 'f',
+        'home': decided ? 'a' : null,
+        'away': decided ? 'c' : null,
+        'phase': decided ? 'finished' : 'pre_game',
+        'active': false,
+        'revision': 0,
+        'scheduled_at': DateTime(2026, 12, 6, 10, 24).millisecondsSinceEpoch,
+        'score': [0, 0],
+        'result': decided ? [3, 1] : null,
+        'manual': false,
+        'stage': 'final',
+        'number': 1,
+        'slots': ['1. Gruppe A', '1. Gruppe B'],
+      });
+      return {
+        ...base,
+        'games': games,
+        'groups': [
+          {'name': 'A', 'table': (base['table'] as List).sublist(0, 2)},
+          {'name': 'B', 'table': (base['table'] as List).sublist(2)},
+        ],
+        'podium': decided ? ['a', 'c'] : [],
+      };
+    }
+
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (_) {},
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async => data(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // Only the final is left and its teams are open.
+    expect(find.text('tournament.teams_open'), findsOneWidget);
+    expect(find.text('1. Gruppe A – 1. Gruppe B'), findsOneWidget);
+    await tester.tap(find.text('1. Gruppe A – 1. Gruppe B'));
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.teams_open'), findsNWidgets(2));
+    expect(find.byKey(const ValueKey('result-save-f')), findsNothing);
+    await tester.tap(find.text('tournament.table'));
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.group A'), findsOneWidget);
+    expect(find.text('tournament.group B'), findsOneWidget);
+    decided = true;
+    await tester.tap(find.text('tournament.schedule'));
+    final state = tester.state(find.byType(TournamentPage)) as dynamic;
+    await state.load();
+    await tester.pumpAndSettle();
+    expect(find.text('🥇 FC Rot'), findsOneWidget);
+    expect(find.text('🥈 TSV Grün'), findsOneWidget);
+  });
 }
 
 class _Refused implements Exception {

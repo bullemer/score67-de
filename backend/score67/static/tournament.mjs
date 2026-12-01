@@ -11,6 +11,35 @@ function node(tag, text, className) {
   return n;
 }
 function teamOf(id) { return data.teams.find(t => t.id === id) || {name: '?', color: '#888'}; }
+// A side of a game: the team, or where it comes from while open ("1. Gruppe A").
+function sideOf(g, i) {
+  const id = i ? g.away : g.home;
+  return id ? teamOf(id) : {name: (g.slots || [])[i] || '?', color: '#64748b'};
+}
+// "Gruppe A", "Halbfinale 1", "Finale"; nothing with only one group.
+function stageOf(g) {
+  if (g.stage === 'group' || !g.stage) return g.group ? `${words['tournament.group'] || 'Gruppe'} ${g.group}` : '';
+  const several = data.games.filter(x => x.stage === g.stage).length > 1;
+  return `${words[`tournament.stage.${g.stage}`] || g.stage}${several ? ` ${g.number}` : ''}`;
+}
+function standings(rows) {
+  const table = node('table', null, 't-table');
+  const head = node('tr');
+  for (const key of ['#', 'team', 'played', 'won', 'drawn', 'lost', 'goals', 'diff', 'points']) {
+    head.append(node('th', key === '#' ? '#' : words[`tournament.col.${key}`] || key, key === 'team' ? 't-team' : ''));
+  }
+  table.append(head, ...rows.map(r => {
+    const tr = node('tr');
+    const name = node('td', null, 't-team');
+    const dot = node('span', null, 't-dot'); dot.style.background = r.color;
+    name.append(dot, document.createTextNode(r.name));
+    tr.append(node('td', r.rank), name, node('td', r.played), node('td', r.won), node('td', r.drawn), node('td', r.lost),
+      node('td', `${r.for}:${r.against}`), node('td', r.diff > 0 ? `+${r.diff}` : r.diff), node('td', r.points, 't-pts'));
+    return tr;
+  }));
+  const wrap = node('div', null, 't-scroll'); wrap.append(table);
+  return wrap;
+}
 function render() {
   if (!data) { el('status').textContent = online ? '' : words['error.network'] || 'Offline'; return; }
   el('status').textContent = online ? '' : words['error.network'] || 'Offline';
@@ -24,8 +53,8 @@ function render() {
   el('live').replaceChildren(...live.map(g => {
     const card = node('a', null, 'live-game');
     card.href = `/s/${slug}?${g.active ? '' : `match=${g.match_id}&`}lang=${lang}`;
-    for (const [side, score] of [['home', g.score[0]], ['away', g.score[1]]]) {
-      const team = teamOf(g[side]);
+    for (const [i, score] of [[0, g.score[0]], [1, g.score[1]]]) {
+      const team = sideOf(g, i);
       const row = node('div', null, 'live-team'); row.style.borderColor = team.color;
       row.append(node('span', team.name, 'live-name'), node('span', String(score), 'live-score'));
       card.append(row);
@@ -33,27 +62,29 @@ function render() {
     card.append(node('span', `${words['live.open']} →`, 'live-open'));
     return card;
   }));
-  // Standings.
-  const head = node('tr');
-  for (const key of ['#', 'team', 'played', 'won', 'drawn', 'lost', 'goals', 'diff', 'points']) {
-    head.append(node('th', key === '#' ? '#' : words[`tournament.col.${key}`] || key, key === 'team' ? 't-team' : ''));
-  }
-  const rows = data.table.map(r => {
-    const tr = node('tr');
-    const name = node('td', null, 't-team');
-    const dot = node('span', null, 't-dot'); dot.style.background = r.color;
-    name.append(dot, document.createTextNode(r.name));
-    tr.append(node('td', r.rank), name, node('td', r.played), node('td', r.won), node('td', r.drawn), node('td', r.lost),
-      node('td', `${r.for}:${r.against}`), node('td', r.diff > 0 ? `+${r.diff}` : r.diff), node('td', r.points, 't-pts'));
-    return tr;
-  });
-  el('table').replaceChildren(head, ...rows);
+  // Winners once the final is decided, then the standings of every group.
+  const podium = data.podium || [];
+  el('podium-section').hidden = !podium.length;
+  el('podium').replaceChildren(...podium.map((id, i) => {
+    const team = teamOf(id), li = node('li', null, 't-place');
+    li.append(node('span', ['🥇', '🥈', '🥉'][i], 't-medal'), node('span', team.name));
+    return li;
+  }));
+  const groups = data.groups || [{name: '', table: data.table}];
+  el('tables').replaceChildren(...groups.flatMap(group => [
+    ...(group.name ? [node('h3', `${words['tournament.group'] || 'Gruppe'} ${group.name}`)] : []),
+    standings(group.table),
+  ]));
   // Schedule.
   el('games').replaceChildren(...data.games.map(g => {
     const li = node('li', null, RUNNING.includes(g.phase) ? 't-live' : g.result ? 't-done' : '');
-    const home = teamOf(g.home), away = teamOf(g.away);
+    const home = sideOf(g, 0), away = sideOf(g, 1);
     const score = g.result ? `${g.result[0]}:${g.result[1]}` : RUNNING.includes(g.phase) ? `${g.score[0]}:${g.score[1]}` : '';
-    li.append(node('span', europeanTime(new Date(g.scheduled_at)), 't-time'), node('span', `${home.name} – ${away.name}`), node('span', score, 't-result'));
+    const match = node('span', null, 't-match');
+    const stage = stageOf(g);
+    if (stage) match.append(node('small', stage, g.stage === 'group' ? 't-stage' : 't-stage t-ko'));
+    match.append(document.createTextNode(`${home.name} – ${away.name}`));
+    li.append(node('span', europeanTime(new Date(g.scheduled_at)), 't-time'), match, node('span', score, 't-result'));
     return li;
   }));
   const text = `${data.name}\n${data.link}`;

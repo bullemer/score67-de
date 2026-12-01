@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
-/// Tournaments, first form: one day, one group, everyone plays everyone.
-/// A tournament is one scoreboard; its games are ordinary games scored with
-/// the console (backend/score67/tournament.py).
+/// Tournaments: one day, one to four groups (everyone plays everyone in their
+/// group), then optionally a knockout round up to the final. A tournament is
+/// one scoreboard; its games are ordinary games scored with the console
+/// (backend/score67/tournament.py).
 typedef TournamentApi =
     Future<dynamic> Function(
       String path,
@@ -42,6 +43,14 @@ Widget _dot(String? hex, {double size = 14}) => Container(
 );
 
 const _running = ['period_running', 'break', 'shootout'];
+const _groupNames = 'ABCD';
+
+/// Knockout rounds the server can draw: "groups-teams in the first round"
+/// (backend tournament.SEEDS).
+const _seeds = {'1-2', '1-4', '1-8', '2-2', '2-4', '2-8', '4-4', '4-8'};
+
+/// Saved teams shown before "show all" (the rest is found with the search).
+const _savedShown = 12;
 const _colors = [
   '#c8102e',
   '#1d4ed8',
@@ -128,6 +137,12 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   late DateTime start;
   // One running game time by default (e.g. 10 minutes), no break between games.
   int periods = 1, minutes = 10, breakMinutes = 0;
+
+  /// Groups (1–4) and teams in the first knockout round (0 = none, 2 = final,
+  /// 4 = semi-finals, 8 = quarter-finals).
+  int groups = 1, knockout = 0;
+  bool thirdPlace = false, showAllSaved = false;
+  final search = TextEditingController();
   bool busy = false;
   List<Map<String, dynamic>> saved = [];
 
@@ -168,6 +183,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   void dispose() {
     name.dispose();
     newTeam.dispose();
+    search.dispose();
     newTeamFocus.dispose();
     super.dispose();
   }
@@ -184,7 +200,43 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
     } catch (_) {}
   }
 
-  int get gameCount => teams.length * (teams.length - 1) ~/ 2;
+  /// A team's group: chosen, or spread in turn (A, B, A, B, ...).
+  int groupOf(int i) =>
+      groups == 1 ? 0 : (teams[i]['group'] as int? ?? i % groups);
+  List<int> get groupSizes {
+    final sizes = List.filled(groups, 0);
+    for (var i = 0; i < teams.length; i++) {
+      sizes[groupOf(i)]++;
+    }
+    return sizes;
+  }
+
+  bool get groupsOk => groupSizes.every((n) => n >= (groups == 1 ? 3 : 2));
+  bool knockoutOk(int k) {
+    if (k == 0) return true;
+    final sizes = groupSizes;
+    return _seeds.contains('$groups-$k') &&
+        k ~/ groups <= sizes.reduce((a, b) => a < b ? a : b);
+  }
+
+  void setGroups(int value) => setState(() {
+    groups = value;
+    for (final team in teams) {
+      team.remove('group');
+    }
+    fixKnockout();
+  });
+
+  /// Keeps the knockout choice possible after teams or groups change.
+  void fixKnockout() {
+    if (!knockoutOk(knockout)) knockout = 0;
+    if (knockout < 4) thirdPlace = false;
+  }
+
+  int get knockoutGames =>
+      knockout == 0 ? 0 : knockout - 1 + (thirdPlace ? 1 : 0);
+  int get gameCount =>
+      groupSizes.fold(0, (sum, n) => sum + n * (n - 1) ~/ 2) + knockoutGames;
   DateTime get end => start.add(
     Duration(
       minutes: gameCount * (periods * minutes + breakMinutes) - breakMinutes,
@@ -203,7 +255,26 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         'color': team['color'],
       });
     }
+    fixKnockout();
   });
+
+  /// Saved teams to show as chips: the search's hits, otherwise the chosen
+  /// ones first and the first few others (all after "show all").
+  List<Map<String, dynamic>> get shownSaved {
+    final query = search.text.trim().toLowerCase();
+    if (query.isNotEmpty) {
+      return [
+        for (final team in saved)
+          if ((team['name'] as String).toLowerCase().contains(query) ||
+              ((team['short'] as String?) ?? '').toLowerCase().contains(query))
+            team,
+      ];
+    }
+    final ordered = [...saved.where(chosen), ...saved.where((s) => !chosen(s))];
+    return showAllSaved || ordered.length <= _savedShown
+        ? ordered
+        : ordered.sublist(0, _savedShown);
+  }
 
   void addTeam() {
     final value = newTeam.text.trim();
@@ -226,6 +297,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         // Next colour for the next team.
         newColor = _colors[(_colors.indexOf(newColor) + 1) % _colors.length];
       }
+      fixKnockout();
       newTeam.clear();
     });
   }
@@ -283,11 +355,20 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         'minutes': minutes,
         'break_minutes': breakMinutes,
         'tz': start.timeZoneOffset.inMinutes,
+        'groups': groups,
+        'knockout': knockout,
+        'third_place': thirdPlace,
         'teams': [
-          for (final team in teams)
-            team['saved_team_id'] != null
-                ? {'saved_team_id': team['saved_team_id']}
-                : {'name': team['name'], 'color': team['color']},
+          for (final (i, team) in teams.indexed)
+            {
+              if (team['saved_team_id'] != null)
+                'saved_team_id': team['saved_team_id']
+              else ...{
+                'name': team['name'],
+                'color': team['color'],
+              },
+              if (groups > 1) 'group': groupOf(i),
+            },
         ],
       });
       widget.savePin(result['slug'], result['pin']);
@@ -431,26 +512,115 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
           ),
         ],
       ),
+      heading(t('tournament.groups')),
+      SegmentedButton<int>(
+        key: const ValueKey('tournament-groups'),
+        segments: [
+          for (final n in [1, 2, 3, 4])
+            ButtonSegment(value: n, label: Text('$n')),
+        ],
+        selected: {groups},
+        onSelectionChanged: (v) => setGroups(v.first),
+      ),
+      if (groups > 1)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            t('tournament.groups.note'),
+            style: const TextStyle(color: Color(0xffb5c2d4)),
+          ),
+        ),
+      heading(t('tournament.knockout')),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final k in [0, 2, 4, 8])
+            ChoiceChip(
+              key: ValueKey('knockout-$k'),
+              label: Text(t('tournament.knockout.$k')),
+              selected: knockout == k,
+              onSelected: knockoutOk(k)
+                  ? (_) => setState(() {
+                      knockout = k;
+                      fixKnockout();
+                    })
+                  : null,
+            ),
+        ],
+      ),
+      if (knockout > 0)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            t(
+              'tournament.knockout.note',
+            ).replaceAll('{n}', '${knockout ~/ groups}'),
+            style: const TextStyle(color: Color(0xffb5c2d4)),
+          ),
+        ),
+      if (knockout >= 4)
+        SwitchListTile(
+          key: const ValueKey('tournament-third'),
+          contentPadding: EdgeInsets.zero,
+          title: Text(t('tournament.third_place')),
+          value: thirdPlace,
+          onChanged: (v) => setState(() => thirdPlace = v),
+        ),
       heading('${t('tournament.teams_title')} (${teams.length})'),
       if (saved.isNotEmpty) ...[
         Text(
           t('tournament.saved_teams'),
           style: const TextStyle(color: Color(0xffb5c2d4)),
         ),
+        // Many saved teams: find one by name instead of scrolling the chips.
+        if (saved.length > 8)
+          TextField(
+            key: const ValueKey('tournament-search'),
+            controller: search,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              labelText: t('tournament.search_teams'),
+              suffixIcon: search.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: t('remove'),
+                      onPressed: () => setState(search.clear),
+                      icon: const Icon(Icons.clear),
+                    ),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
-            for (final team in saved)
+            for (final team in shownSaved)
               FilterChip(
                 avatar: _dot(team['color']),
                 label: Text(team['name']),
                 selected: chosen(team),
                 onSelected: (_) => toggle(team),
               ),
+            if (search.text.trim().isEmpty &&
+                !showAllSaved &&
+                saved.length > _savedShown)
+              ActionChip(
+                key: const ValueKey('tournament-show-all'),
+                avatar: const Icon(Icons.expand_more, size: 18),
+                label: Text(
+                  t('tournament.show_all').replaceAll('{n}', '${saved.length}'),
+                ),
+                onPressed: () => setState(() => showAllSaved = true),
+              ),
           ],
         ),
+        if (search.text.trim().isNotEmpty && shownSaved.isEmpty)
+          Text(
+            t('tournament.no_match'),
+            style: const TextStyle(color: Color(0xffb5c2d4)),
+          ),
         const SizedBox(height: 12),
       ],
       Row(
@@ -503,21 +673,66 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         ],
       ),
       for (final (i, team) in teams.indexed)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: _dot(team['color'], size: 20),
-          title: Text('${i + 1}. ${team['name']}'),
-          subtitle: team['saved_team_id'] != null
-              ? Text(t('tournament.from_saved'))
-              : Text(t('tournament.will_be_saved')),
-          trailing: IconButton(
-            tooltip: t('remove'),
-            onPressed: () => setState(() => teams.removeAt(i)),
-            icon: const Icon(Icons.close),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              _dot(team['color'], size: 20),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${i + 1}. ${team['name']}',
+                      style: const TextStyle(fontSize: 16),
+                    ),
+                    Text(
+                      t(
+                        team['saved_team_id'] != null
+                            ? 'tournament.from_saved'
+                            : 'tournament.will_be_saved',
+                      ),
+                      style: const TextStyle(
+                        color: Color(0xffb5c2d4),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              // Tap: next group.
+              if (groups > 1)
+                ActionChip(
+                  key: ValueKey('team-group-$i'),
+                  tooltip: t('tournament.group'),
+                  label: Text(
+                    _groupNames[groupOf(i)],
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  onPressed: () => setState(() {
+                    team['group'] = (groupOf(i) + 1) % groups;
+                    fixKnockout();
+                  }),
+                ),
+              IconButton(
+                tooltip: t('remove'),
+                onPressed: () => setState(() {
+                  teams.removeAt(i);
+                  fixKnockout();
+                }),
+                icon: const Icon(Icons.close),
+              ),
+            ],
           ),
         ),
       const SizedBox(height: 16),
-      if (teams.length >= 3)
+      if (teams.length >= 3 && !groupsOk)
+        Text(
+          t('error.group_too_small'),
+          style: const TextStyle(color: Color(0xffffb4ab)),
+        )
+      else if (teams.length >= 3)
         Text(
           t('tournament.summary')
               .replaceAll('{teams}', '${teams.length}')
@@ -542,7 +757,8 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
       const SizedBox(height: 16),
       FilledButton(
         key: const ValueKey('tournament-create'),
-        onPressed: busy || teams.length < 3 || name.text.trim().isEmpty
+        onPressed:
+            busy || teams.length < 3 || !groupsOk || name.text.trim().isEmpty
             ? null
             : create,
         child: Text(t('tournament.create')),
@@ -652,12 +868,36 @@ class _TournamentPageState extends State<TournamentPage> {
   }
 
   List get games => data?['games'] as List? ?? [];
-  Map teamOf(String id) => (data?['teams'] as List).firstWhere(
+  Map teamOf(String? id) => (data?['teams'] as List).firstWhere(
     (t) => t['id'] == id,
     orElse: () => {'name': '?', 'color': '#888888'},
   );
-  String match(Map g) =>
-      '${teamOf(g['home'])['name']} – ${teamOf(g['away'])['name']}';
+
+  /// A side of a game: its team, or where it comes from while that is open
+  /// ("1. Gruppe A", "Sieger HF 1").
+  Map sideOf(Map g, int i) {
+    final id = g[i == 0 ? 'home' : 'away'] as String?;
+    if (id != null) return teamOf(id);
+    final slots = g['slots'] as List?;
+    return {
+      'name': slots == null ? '?' : slots[i],
+      'color': '#64748b',
+      'open': true,
+    };
+  }
+
+  bool teamsKnown(Map g) => g['home'] != null && g['away'] != null;
+  String match(Map g) => '${sideOf(g, 0)['name']} – ${sideOf(g, 1)['name']}';
+
+  /// "Gruppe A", "Halbfinale 1", "Finale"; empty with only one group.
+  String stageOf(Map g) {
+    final stage = g['stage'] as String? ?? 'group';
+    if (stage == 'group') {
+      return g['group'] == null ? '' : '${t('tournament.group')} ${g['group']}';
+    }
+    final several = games.where((x) => x['stage'] == stage).length > 1;
+    return '${t('tournament.stage.$stage')}${several ? ' ${g['number']}' : ''}';
+  }
 
   /// Make a game the board's current one and open the console on it.
   Future<void> startGame(Map g) async {
@@ -855,12 +1095,25 @@ class _TournamentPageState extends State<TournamentPage> {
 
   Widget nowCard() {
     final live = games.where((g) => _running.contains(g['phase'])).toList();
-    final upcoming = games
+    final open = games
         .where((g) => g['result'] == null && !_running.contains(g['phase']))
         .toList();
+    // Knockout games whose teams are still open wait for the games before.
+    final upcoming = open.where((g) => teamsKnown(g as Map)).toList();
     final g = live.isNotEmpty
         ? live.first
         : (upcoming.isNotEmpty ? upcoming.first : null);
+    if (g == null && open.isNotEmpty) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+            t('tournament.teams_open'),
+            style: const TextStyle(fontSize: 16),
+          ),
+        ),
+      );
+    }
     if (g == null) {
       // All played: the next steps are the standings and putting it away.
       final admin = data!['admin'] == true,
@@ -875,6 +1128,7 @@ class _TournamentPageState extends State<TournamentPage> {
                 t('tournament.all_done'),
                 style: const TextStyle(fontSize: 18),
               ),
+              podium(),
               const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
@@ -913,9 +1167,12 @@ class _TournamentPageState extends State<TournamentPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              isLive
-                  ? t('tournament.now_playing')
-                  : '${t('tournament.next_game')} · ${clockOf(DateTime.fromMillisecondsSinceEpoch(g['scheduled_at']))}',
+              [
+                isLive
+                    ? t('tournament.now_playing')
+                    : '${t('tournament.next_game')} · ${clockOf(DateTime.fromMillisecondsSinceEpoch(g['scheduled_at']))}',
+                if (stageOf(g).isNotEmpty) stageOf(g),
+              ].join(' · '),
               style: TextStyle(
                 color: isLive
                     ? const Color(0xffff6b6b)
@@ -925,7 +1182,7 @@ class _TournamentPageState extends State<TournamentPage> {
             const SizedBox(height: 8),
             Row(
               children: [
-                _dot(teamOf(g['home'])['color']),
+                _dot(sideOf(g, 0)['color']),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -936,7 +1193,7 @@ class _TournamentPageState extends State<TournamentPage> {
                     ),
                   ),
                 ),
-                _dot(teamOf(g['away'])['color']),
+                _dot(sideOf(g, 1)['color']),
                 if (isLive && score != null)
                   Padding(
                     padding: const EdgeInsets.only(left: 12),
@@ -1006,7 +1263,17 @@ class _TournamentPageState extends State<TournamentPage> {
               match(g),
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
-            subtitle: Text('${i + 1}. · $when · ${status(g)}'),
+            subtitle: Text(
+              [
+                '${i + 1}.',
+                when,
+                if (stageOf(g).isNotEmpty) stageOf(g),
+                status(g),
+              ].join(' · '),
+              style: (g['stage'] ?? 'group') == 'group'
+                  ? null
+                  : const TextStyle(color: Color(0xfffacc15)),
+            ),
             trailing: Text(
               shown,
               style: TextStyle(
@@ -1022,96 +1289,114 @@ class _TournamentPageState extends State<TournamentPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (g['phase'] != 'finished')
-                    OutlinedButton.icon(
-                      onPressed: busy ? null : () => startGame(g),
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(
-                        g['active'] == true || live
-                            ? t('tournament.open_console')
-                            : t('tournament.start_game'),
+                  if (!teamsKnown(g))
+                    Text(
+                      t('tournament.teams_open'),
+                      style: const TextStyle(color: Color(0xffb5c2d4)),
+                    )
+                  else ...[
+                    if (g['phase'] != 'finished')
+                      OutlinedButton.icon(
+                        onPressed: busy ? null : () => startGame(g),
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(
+                          g['active'] == true || live
+                              ? t('tournament.open_console')
+                              : t('tournament.start_game'),
+                        ),
                       ),
+                    const SizedBox(height: 8),
+                    Text(
+                      t('tournament.enter_result'),
+                      style: const TextStyle(color: Color(0xffb5c2d4)),
                     ),
-                  const SizedBox(height: 8),
-                  Text(
-                    t('tournament.enter_result'),
-                    style: const TextStyle(color: Color(0xffb5c2d4)),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: ValueKey('result-home-${g['match_id']}'),
-                          controller: home,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          maxLength: 3,
-                          textAlign: TextAlign.center,
-                          decoration: InputDecoration(
-                            labelText: teamOf(g['home'])['name'],
-                            counterText: '',
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: ValueKey('result-home-${g['match_id']}'),
+                            controller: home,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            maxLength: 3,
+                            textAlign: TextAlign.center,
+                            decoration: InputDecoration(
+                              labelText: sideOf(g, 0)['name'],
+                              counterText: '',
+                            ),
+                          ),
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(':', style: TextStyle(fontSize: 24)),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            key: ValueKey('result-away-${g['match_id']}'),
+                            controller: away,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            maxLength: 3,
+                            textAlign: TextAlign.center,
+                            decoration: InputDecoration(
+                              labelText: sideOf(g, 1)['name'],
+                              counterText: '',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton(
+                          key: ValueKey('result-save-${g['match_id']}'),
+                          onPressed: busy ? null : () => saveResult(g),
+                          child: Text(t('tournament.save_result')),
+                        ),
+                        if (g['manual'] == true)
+                          OutlinedButton(
+                            onPressed: busy
+                                ? null
+                                : () => send(
+                                    '$base/result',
+                                    'PUT',
+                                    {'match_id': g['match_id']},
+                                    done: t('tournament.result_removed'),
+                                  ),
+                            child: Text(t('tournament.remove_result')),
+                          ),
+                      ],
+                    ),
+                    if (g['manual'] == true)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          t('tournament.manual_note'),
+                          style: const TextStyle(
+                            color: Color(0xffb5c2d4),
+                            fontSize: 13,
                           ),
                         ),
                       ),
-                      const Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text(':', style: TextStyle(fontSize: 24)),
-                      ),
-                      Expanded(
-                        child: TextField(
-                          key: ValueKey('result-away-${g['match_id']}'),
-                          controller: away,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          maxLength: 3,
-                          textAlign: TextAlign.center,
-                          decoration: InputDecoration(
-                            labelText: teamOf(g['away'])['name'],
-                            counterText: '',
+                    if ((g['stage'] ?? 'group') != 'group')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          t('tournament.ko_note'),
+                          style: const TextStyle(
+                            color: Color(0xffb5c2d4),
+                            fontSize: 13,
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton(
-                        key: ValueKey('result-save-${g['match_id']}'),
-                        onPressed: busy ? null : () => saveResult(g),
-                        child: Text(t('tournament.save_result')),
-                      ),
-                      if (g['manual'] == true)
-                        OutlinedButton(
-                          onPressed: busy
-                              ? null
-                              : () => send(
-                                  '$base/result',
-                                  'PUT',
-                                  {'match_id': g['match_id']},
-                                  done: t('tournament.result_removed'),
-                                ),
-                          child: Text(t('tournament.remove_result')),
-                        ),
-                    ],
-                  ),
-                  if (g['manual'] == true)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        t('tournament.manual_note'),
-                        style: const TextStyle(
-                          color: Color(0xffb5c2d4),
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
+                  ],
                 ],
               ),
             ),
@@ -1155,7 +1440,65 @@ class _TournamentPageState extends State<TournamentPage> {
     ],
   );
 
+  /// Winner, runner-up and third once the final is decided.
+  Widget podium() {
+    final places = (data!['podium'] as List?) ?? [];
+    if (places.isEmpty) return const SizedBox.shrink();
+    const medals = ['🥇', '🥈', '🥉'];
+    return Padding(
+      key: const ValueKey('tournament-podium'),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (i, id) in places.indexed)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text(
+                '${medals[i]} ${teamOf(id)['name']}',
+                style: TextStyle(
+                  fontSize: i == 0 ? 24 : 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Standings of every group, one table each.
   Widget table() {
+    final groups =
+        (data!['groups'] as List?) ??
+        [
+          {'name': '', 'table': data!['table']},
+        ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // All played: the card on top shows the winners already.
+        if (games.any((g) => g['result'] == null)) podium(),
+        for (final group in groups) ...[
+          if ((group['name'] as String).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 16, bottom: 4),
+              child: Text(
+                '${t('tournament.group')} ${group['name']}',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xffb6f36e),
+                ),
+              ),
+            ),
+          groupTable(group['table'] as List),
+        ],
+      ],
+    );
+  }
+
+  Widget groupTable(List rows) {
     const header = TextStyle(color: Color(0xffb5c2d4), fontSize: 13);
     Widget cell(
       Object text, {
@@ -1170,7 +1513,6 @@ class _TournamentPageState extends State<TournamentPage> {
         style: style ?? TextStyle(fontWeight: bold ? FontWeight.w800 : null),
       ),
     );
-    final rows = data!['table'] as List;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: ConstrainedBox(

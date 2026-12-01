@@ -1,7 +1,8 @@
+// Generic space shooter for the arcade menu: a row of enemies moves and dives, the ship at the bottom fires.
 #pragma once
 #include <stdint.h>
 #include "render.h"
-class Galaga {
+class Shooter {
  public:
   void reset(int width, int height, uint32_t now);
   void update(uint32_t now, int position, bool fire);
