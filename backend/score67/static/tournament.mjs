@@ -79,7 +79,8 @@ function render() {
   el('games').replaceChildren(...data.games.map(g => {
     const li = node('li', null, RUNNING.includes(g.phase) ? 't-live' : g.result ? 't-done' : '');
     const home = sideOf(g, 0), away = sideOf(g, 1);
-    const score = g.result ? `${g.result[0]}:${g.result[1]}` : RUNNING.includes(g.phase) ? `${g.score[0]}:${g.score[1]}` : '';
+    const pens = g.shootout ? ` (${(words['shootout.result'] || '{h}:{a} i. E.').replace('{h}', g.shootout[0]).replace('{a}', g.shootout[1])})` : '';
+    const score = g.result ? `${g.result[0]}:${g.result[1]}${pens}` : RUNNING.includes(g.phase) ? `${g.score[0]}:${g.score[1]}` : '';
     const match = node('span', null, 't-match');
     const stage = stageOf(g);
     if (stage) match.append(node('small', stage, g.stage === 'group' ? 't-stage' : 't-stage t-ko'));
@@ -88,6 +89,8 @@ function render() {
     return li;
   }));
   const text = `${data.name}\n${data.link}`;
+  // Organisers on another phone: the app's tournament page asks for the PIN.
+  el('take-over').href = `/s/${encodeURIComponent(slug)}/tournament`;
   el('whatsapp').href = `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
 async function setLanguage(next) {

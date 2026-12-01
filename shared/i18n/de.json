@@ -1007,6 +1007,7 @@
   "tournament.show_all": "Alle {n} anzeigen",
   "tournament.no_match": "Kein gespeichertes Team gefunden – unten als neues Team anlegen.",
   "error.teams_open": "Die Teams dieses Spiels stehen noch nicht fest.",
+  "error.knockout_draw": "K.-o.-Spiel: Bei Gleichstand gibt es keinen Sieger – erst Verlängerung oder Elfmeterschießen spielen.",
   "error.draw_not_allowed": "Ein K.-o.-Spiel braucht einen Sieger – bitte das Ergebnis nach Elfmeterschießen bzw. Verlängerung eintragen.",
   "error.knockout_format": "Diese K.-o.-Runde passt nicht zu den Gruppen.",
   "error.group_too_small": "Jede Gruppe braucht mindestens 2 Teams (bei nur einer Gruppe 3)."

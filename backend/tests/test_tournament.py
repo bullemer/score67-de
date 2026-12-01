@@ -318,3 +318,87 @@ def test_one_group_final_and_bad_formats(system):
     chosen = {**body, "groups": 2, "teams": [{"name": n, "group": 0 if n < "D" else 1} for n in "ABCDEF"]}
     slug = client.post("/api/tournaments", json=chosen).json()["slug"]
     assert [team["group"] for team in client.get(f"/api/s/{slug}/tournament").json()["teams"]] == list("AAABBB")
+
+
+def command(client, slug, match_id, action, data=None):
+    s = client.get(f"/api/s/{slug}/matches/{match_id}/state").json()
+    return client.post(f"/api/s/{slug}/matches/{match_id}/commands", json={
+        "command_id": str(uuid4()), "expected_revision": s["revision"], "action": action, "data": data or {}})
+
+
+def five_team_cup(client):
+    """One group A > B > C > D > E (the team named first wins), then semi-finals."""
+    created = start(client, teams=tuple("ABCDE"), knockout=4)
+    slug = created["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    ids = {team["name"]: team["id"] for team in t["teams"]}
+    rank = {team["id"]: team["name"] for team in t["teams"]}
+    for g in [g for g in t["games"] if g["stage"] == "group"]:
+        home_better = rank[g["home"]] < rank[g["away"]]
+        t = enter(client, slug, g, 2 if home_better else 0, 0 if home_better else 2)
+    return slug, t, ids
+
+
+def flip_d_and_e(client, slug, t, ids):
+    """Late correction: E beat D, so E is fourth now."""
+    game = next(g for g in t["games"] if {g["home"], g["away"]} == {ids["D"], ids["E"]})
+    e_home = game["home"] == ids["E"]
+    return enter(client, slug, game, 9 if e_home else 0, 0 if e_home else 9)
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_late_group_correction_keeps_played_knockout_teams(system, manual):
+    _, client = system
+    slug, t, ids = five_team_cup(client)
+    sf = next(g for g in t["games"] if g["stage"] == "sf" and ids["D"] in (g["home"], g["away"]))
+    d_home = sf["home"] == ids["D"]
+    if manual:
+        enter(client, slug, sf, 1 if d_home else 0, 0 if d_home else 1)
+    else:
+        play(client, slug, sf["match_id"], 1 if d_home else 0, 0 if d_home else 1)
+    final = next(g for g in client.get(f"/api/s/{slug}/tournament").json()["games"] if g["stage"] == "final")
+    assert ids["D"] in (final["home"], final["away"])
+    t = flip_d_and_e(client, slug, t, ids)
+    assert t["table"][3]["name"] == "E"
+    after = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
+    assert (after["home"], after["away"]) == (sf["home"], sf["away"]) and after["result"] == ([1, 0] if d_home else [0, 1])
+    final = next(g for g in t["games"] if g["stage"] == "final")
+    assert ids["D"] in (final["home"], final["away"]) and ids["E"] not in (final["home"], final["away"])
+    state_name = client.get(f"/api/s/{slug}/matches/{sf['match_id']}/state").json()
+    assert "D" in (state_name["home"]["name"], state_name["away"]["name"])
+
+
+def test_unplayed_knockout_game_follows_a_group_correction(system):
+    _, client = system
+    slug, t, ids = five_team_cup(client)
+    t = flip_d_and_e(client, slug, t, ids)
+    sf = next(g for g in t["games"] if g["stage"] == "sf" and ids["A"] in (g["home"], g["away"]))
+    assert ids["E"] in (sf["home"], sf["away"]) and ids["D"] not in (sf["home"], sf["away"])
+
+
+def test_knockout_draw_needs_penalties_in_the_console(system):
+    _, client = system
+    slug, t, ids = five_team_cup(client)
+    sf = next(g for g in t["games"] if g["stage"] == "sf")
+    mid = sf["match_id"]
+    for action in ("activate", "period_start", "period_end"):
+        assert command(client, slug, mid, action).status_code == 200
+    r = command(client, slug, mid, "game_end")
+    assert r.status_code == 422 and r.json()["error"] == "knockout_draw"
+    assert command(client, slug, mid, "shootout_start", {"first": "home"}).status_code == 200
+    r = command(client, slug, mid, "game_end")                 # shootout not decided yet
+    assert r.status_code == 422 and r.json()["error"] == "knockout_draw"
+    for scored in (True, False) * 3:                            # 3:0, decided
+        assert command(client, slug, mid, "shootout_kick", {"scored": scored}).status_code == 200
+    assert client.get(f"/api/s/{slug}/matches/{mid}/state").json()["phase"] == "finished"
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    game = next(g for g in t["games"] if g["match_id"] == mid)
+    assert game["result"] == [0, 0] and game["shootout"] == [3, 0] and game["winner"] == "home"
+    final = next(g for g in t["games"] if g["stage"] == "final")
+    assert sf["home"] in (final["home"], final["away"])
+    assert "0:0 (3:0 i. E.)" in t["share"]["schedule"]
+    # A group game may still end in a draw.
+    group = next(g for g in t["games"] if g["stage"] == "group")
+    enter(client, slug, group, None, None)
+    for action in ("activate", "period_start", "game_end"):
+        assert command(client, slug, group["match_id"], action).status_code == 200

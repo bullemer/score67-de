@@ -1677,7 +1677,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         for g in t.games:
             want = resolved.get(g["match_id"])
             m = db.get(Match, g["match_id"])
-            if want is None or [g["home"], g["away"]] == want or not m or m.state.get("phase") != "pre_game":
+            if (want is None or [g["home"], g["away"]] == want or not m or m.state.get("phase") != "pre_game"
+                    or tournament.locked(g, lives.get(g["match_id"]))):
                 games.append(g)
                 continue
             s = deepcopy(m.state)
@@ -1694,6 +1695,10 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             t.games = games
             lives.update({g["match_id"]: state(db, b, g["match_id"]) for g in games if g["match_id"] in lives})
         return changed
+
+    def knockout_game(db, slug, match_id):
+        t = db.get(Tournament, slug)
+        return bool(t) and any(g["match_id"] == match_id and g.get("stage", "group") != "group" for g in t.games)
 
     def tournament_view(db, b, t, request, admin):
         """Everything the tournament page and the public page show."""
@@ -1717,6 +1722,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 if r and r[0] == r[1]:
                     won = tournament.winner_of(g, live)
                     game["winner"] = won
+                game["shootout"] = tournament.shootout_of(g, live)
             games.append(game)
         groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
         places = tournament.podium(t.games, lives)
@@ -2106,6 +2112,12 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     current = state(db, b)
                     if current["home"]["score"] != current["away"]["score"]:
                         raise HTTPException(422, "invalid_transition")
+                if body.action == "game_end" and knockout_game(db, slug, m.id):
+                    # A knockout game needs a winner: extra time, then penalties.
+                    current = state(db, b)
+                    if current["home"]["score"] == current["away"]["score"] and not (
+                            m.state.get("shootout") and shootout_summary(m.state["shootout"])["winner"]):
+                        raise HTTPException(422, "knockout_draw")
                 data = dict(body.data)
                 if body.action == "yellow_card":
                     # Second yellow for the same player = yellow-red. Decided here,
