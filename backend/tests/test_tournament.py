@@ -402,3 +402,47 @@ def test_knockout_draw_needs_penalties_in_the_console(system):
     enter(client, slug, group, None, None)
     for action in ("activate", "period_start", "game_end"):
         assert command(client, slug, group["match_id"], action).status_code == 200
+
+
+def test_forgotten_tied_knockout_game_asks_for_the_winner(system):
+    from test_score67 import finish_overdue_matches
+    app, client = system
+    slug, t, ids = five_team_cup(client)
+    sf = next(g for g in t["games"] if g["stage"] == "sf")
+    for action in ("activate", "period_start"):
+        assert command(client, slug, sf["match_id"], action).status_code == 200
+    with app.state.sessions() as db:
+        assert finish_overdue_matches(db, time.time() + 600 * 60) == 1
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    game = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
+    assert game["phase"] == "finished" and game["result"] == [0, 0] and game["undecided"] is True
+    final = next(g for g in t["games"] if g["stage"] == "final")
+    assert final["undecided"] is False and None in (final["home"], final["away"])
+    # The organiser enters the result with the penalties: decided, the final gets the winner.
+    t = enter(client, slug, game, 5, 4)
+    game = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
+    assert game["undecided"] is False and game["manual"] is True
+    final = next(g for g in t["games"] if g["stage"] == "final")
+    assert sf["home"] in (final["home"], final["away"])
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_group_correction_after_a_played_knockout_game_is_flagged(system, manual):
+    _, client = system
+    slug, t, ids = five_team_cup(client)
+    sf = next(g for g in t["games"] if g["stage"] == "sf" and ids["D"] in (g["home"], g["away"]))
+    d_home = sf["home"] == ids["D"]
+    if manual:
+        enter(client, slug, sf, 1 if d_home else 0, 0 if d_home else 1)
+    else:
+        play(client, slug, sf["match_id"], 1 if d_home else 0, 0 if d_home else 1)
+    assert all("conflict" not in g for g in client.get(f"/api/s/{slug}/tournament").json()["games"])
+    t = flip_d_and_e(client, slug, t, ids)
+    game = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
+    assert sorted(game["conflict"]) == ["A", "E"] and game["manual"] is manual
+    assert [g["match_id"] for g in t["games"] if "conflict" in g] == [sf["match_id"]]
+    if manual:
+        # Removing the result frees the game: the new teams move in, nothing to flag.
+        t = enter(client, slug, game, None, None)
+        game = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
+        assert "conflict" not in game and {game["home"], game["away"]} == {ids["A"], ids["E"]}

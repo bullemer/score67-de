@@ -1724,6 +1724,15 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     game["winner"] = won
                 game["shootout"] = tournament.shootout_of(g, live)
             games.append(game)
+        conflicts = {}
+        tournament.resolve(t.teams, t.games, lives, t.settings["points"], conflicts)
+        names = {team["id"]: team["name"] for team in t.teams}
+        for game in games:
+            if game["stage"] != "group":
+                raw = next(g for g in t.games if g["match_id"] == game["match_id"])
+                game["undecided"] = tournament.undecided(raw, lives.get(game["match_id"]))
+                if game["match_id"] in conflicts:
+                    game["conflict"] = [names.get(i, "?") for i in conflicts[game["match_id"]]]
         groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
         places = tournament.podium(t.games, lives)
         link = os.getenv("PUBLIC_ORIGIN", str(request.base_url).rstrip("/")) + f"/t/{b.slug}"
