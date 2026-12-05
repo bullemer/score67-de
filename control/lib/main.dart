@@ -32,6 +32,7 @@ import 'box_score.dart';
 import 'led_display.dart';
 import 'command_queue.dart';
 import 'tournament.dart';
+import 'final_result.dart';
 import 'package:web/web.dart' as web;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -2885,59 +2886,14 @@ class _Score67State extends State<Score67> {
     }
   }
 
-  /// The match's end: the final result (and per-period scores) to confirm.
-  Future<bool> confirmFinal() async =>
-      await showDialog<bool>(
-        context: navigator.currentContext!,
-        builder: (context) => AlertDialog(
-          alignment: Alignment.topCenter,
-          insetPadding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
-          title: Text(t('final.title')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    '${state['home']['name']}  ${state['home']['score']} : ${state['away']['score']}  ${state['away']['name']}',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                if (state['shootout'] != null)
-                  Text(
-                    t('shootout.result')
-                        .replaceAll('{h}', '${state['shootout']['score'][0]}')
-                        .replaceAll('{a}', '${state['shootout']['score'][1]}'),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xffb6f36e),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                periodScores(),
-                const SizedBox(height: 8),
-                Text(t('final.note'), style: const TextStyle(fontSize: 13)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(t('cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(t('final.confirm')),
-            ),
-          ],
-        ),
-      ) ??
-      false;
+  /// The match's end: score, teams in their colours and the winner (and the
+  /// per-period scores) to confirm.
+  Future<bool> confirmFinal() => confirmFinalResult(
+    navigator.currentContext!,
+    state: state,
+    t: t,
+    details: periodScores(),
+  );
 
   /// A player tapped without an action: on court or back to the bench.
   void toggleActive(String team, String playerId) {
@@ -3794,7 +3750,7 @@ class _Score67State extends State<Score67> {
             label:
                 '${t('period.end_named').replaceAll('{p}', periodName(state['period'] as int))} · ${t('hold')}',
             enabled: canWrite,
-            onActivate: () => command('period_end'),
+            onActivate: endPeriod,
           ),
         if (phase != 'finished')
           action(

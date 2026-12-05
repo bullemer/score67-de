@@ -418,9 +418,6 @@
   "console.break_short": "PAUSE",
   "console.skip_period": "Periode jetzt beenden",
   "console.skip_confirm": "Beenden?",
-  "final.title": "Endergebnis bestätigen",
-  "final.note": "Das Spiel wird beendet. Im Protokoll lässt es sich rückgängig machen.",
-  "final.confirm": "Endergebnis bestätigen",
   "console.final_short": "ENDE",
   "nav.features": "Funktionen",
   "nav.led": "LED-Tafel",
@@ -966,5 +963,8 @@
   "error.knockout_draw": "K.-o.-Spiel: Bei Gleichstand gibt es keinen Sieger – erst Verlängerung oder Elfmeterschießen spielen.",
   "error.draw_not_allowed": "Ein K.-o.-Spiel braucht einen Sieger – bitte das Ergebnis nach Elfmeterschießen bzw. Verlängerung eintragen.",
   "error.knockout_format": "Diese K.-o.-Runde passt nicht zu den Gruppen.",
-  "error.group_too_small": "Jede Gruppe braucht mindestens 2 Teams (bei nur einer Gruppe 3)."
+  "error.group_too_small": "Jede Gruppe braucht mindestens 2 Teams (bei nur einer Gruppe 3).",
+  "final.end": "Spiel beenden",
+  "final.winner": "Sieger: {name}",
+  "final.draw": "Unentschieden"
 }
