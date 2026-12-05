@@ -102,6 +102,7 @@ class DisplayConnect(StrictModel):
     code: str = Field(min_length=6, max_length=12)
 
 
+MAX_TIME_MS = 4102444800000  # 2100-01-01: later times break date formatting and Postgres
 LOGO_PATH = re.compile(r"^/api/s/[^/]+/matches/[^/]+/logo$")
 LOGO_MAX_REQUEST = 400_000
 LOGO_MAX_PIXELS = 4_000_000
@@ -191,7 +192,7 @@ class CreateBoard(StrictModel):
     description: str | None = Field(default=None, max_length=300)
     creator: str | None = Field(default=None, max_length=40)
     stream_url: str | None = Field(default=None, max_length=300)
-    scheduled_at: int | None = Field(default=None, ge=0)
+    scheduled_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
@@ -246,7 +247,7 @@ class CreateMatch(StrictModel):
     command_id: UUID
     home: str = Field(default="Home", min_length=1, max_length=60)
     away: str = Field(default="Guest", min_length=1, max_length=60)
-    scheduled_at: int | None = Field(default=None, ge=0)
+    scheduled_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
@@ -295,7 +296,7 @@ class CreateTournament(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     sport: Literal["football", "basketball"] = "football"
     language: Literal["de", "en"] = "de"
-    starts_at: int = Field(ge=0)                       # ms
+    starts_at: int = Field(ge=0, le=MAX_TIME_MS)       # ms
     periods: int = Field(default=1, ge=1, le=4)
     minutes: int = Field(default=10, ge=1, le=60)
     break_minutes: int = Field(default=5, ge=0, le=60)
@@ -312,7 +313,7 @@ class TournamentUpdate(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     # Done with it: listed under "archived" (true) or back with the current ones (false).
     archived: bool | None = None
-    starts_at: int | None = Field(default=None, ge=0)
+    starts_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     break_minutes: int | None = Field(default=None, ge=0, le=60)
     order: list[str] | None = Field(default=None, max_length=120)   # match ids in the new order
 
@@ -704,7 +705,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     def device_slugs(db, request):
         """Boards this browser controls: its device first, then leftover per-board cookies."""
         device_id = device_of(db, request)
-        slugs = list(db.scalars(select(Admin.slug).where(Admin.device_id == device_id, Admin.revoked == False)
+        slugs = list(db.scalars(select(Admin.slug).where(Admin.device_id == device_id, Admin.revoked.is_(False))
                                 .distinct())) if device_id else []
         return slugs + [slug for slug in legacy_slugs(request.cookies) if slug not in slugs]
 
@@ -717,7 +718,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         device_id = device_id or current_device(db, cookies)
         if not device_id:
             return None
-        return db.scalar(select(Admin).where(Admin.slug == slug, Admin.device_id == device_id, Admin.revoked == False)
+        return db.scalar(select(Admin).where(Admin.slug == slug, Admin.device_id == device_id, Admin.revoked.is_(False))
                          .order_by(Admin.last_seen_at.desc()).limit(1))
 
     def authorize(db, slug, request):
@@ -755,7 +756,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     def viewer_allowed(db, b, cookies, key):
         """Public boards are open; private ones only to controllers and OBS (overlay key)."""
-        if not b.private or (key and b.overlay_key and hmac.compare_digest(key, b.overlay_key)):
+        if not b.private or (key and b.overlay_key and hmac.compare_digest(key.encode(), b.overlay_key.encode())):
             return True
         if cookie_admin(db, b.slug, cookies):
             return True
@@ -892,11 +893,6 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     def sports():
         return [FOOTBALL, BASKETBALL, TENNIS]
 
-    @app.get("/api/templates")
-    def available_templates():
-        return [{"id": "standard", "kind": "stream", "views": ["scoreboard", "score_big", "hidden"]},
-                {"id": "board", "kind": "screen", "views": ["score_big"]}]
-
     @app.post("/api/scoreboards", status_code=201)
     def create(body: CreateBoard, request: Request, response: Response):
         now = time.time()
@@ -1005,6 +1001,10 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/matches/{match_id}/logo")
     def upload_logo(slug: str, match_id: str, body: LogoUpload, request: Request):
+        # Decoding an image costs CPU: only for a controller of this board.
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            db.commit()
         png = encode_logo(body.data) if body.data is not None else None
         with lock, app.state.sessions() as db:
             admin = authorize(db, slug, request)
@@ -1125,7 +1125,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         with lock, app.state.sessions() as db:
             a = authorize(db, slug, request)
             result = [{"id": x.id, "label": x.label, "last_seen_at": x.last_seen_at, "email": bool(x.account_id),
-                       "current": x.id == a.id} for x in db.scalars(select(Admin).where(Admin.slug == slug, Admin.revoked == False))]
+                       "current": x.id == a.id} for x in db.scalars(select(Admin).where(Admin.slug == slug, Admin.revoked.is_(False)))]
             db.commit()
             adopt_legacy(db, request, response)
             db.commit()
@@ -1139,6 +1139,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             if not target or target.slug != slug:
                 raise HTTPException(404, "not_found")
             target.revoked = True
+            if target.device_id:
+                # Every entry of that device goes, or the browser keeps access through another one.
+                for other in db.scalars(select(Admin).where(Admin.slug == slug, Admin.device_id == target.device_id,
+                                                            Admin.revoked.is_(False))):
+                    other.revoked = True
             if target.account_id:
                 # Removing the signed-in owner's access unlinks the board from that email.
                 b = board(db, slug)
@@ -1373,7 +1378,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     response.set_cookie("score67_viewer", token, httponly=True, secure=secure,
                                         samesite="lax", path="/")
                 viewer = digest(token)
-            return {"watching_now": audience.count(slug, viewer)}
+            source = digest(request.client.host) if request.client else None
+            return {"watching_now": audience.count(slug, viewer, source)}
 
     @app.get("/api/s/{slug}/state")
     def current_state(slug: str, request: Request):
@@ -1573,8 +1579,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             own = device_of(db, request)
             if own and own != target.id:
                 # Merge: this browser's boards and every browser already joined to it move over.
+                have = set(db.scalars(select(Admin.slug).where(Admin.device_id == target.id, Admin.revoked.is_(False))))
                 for admin in db.scalars(select(Admin).where(Admin.device_id == own)):
                     admin.device_id = target.id
+                    if admin.slug in have:
+                        admin.revoked = True  # the joined device already has access: one entry per board
                 for row in db.scalars(select(DeviceToken).where(DeviceToken.device_id == own)):
                     row.device_id = target.id
                 for team in db.scalars(select(SavedTeam).where(SavedTeam.device_id == own)):
@@ -1809,6 +1818,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 teams.append({"id": str(uuid4()), "name": team_name, "short": short.upper(), "color": color.lower(),
                               "saved_team_id": saved.id, "players": players})
             # Groups: as chosen, otherwise spread in turn (A, B, A, B, ...).
+            if body.groups > 1 and any(entry.group is not None and entry.group >= body.groups for entry in body.teams):
+                raise HTTPException(422, "invalid_value")  # a team in group C of a two-group day would be left out
             for i, (entry, team) in enumerate(zip(body.teams, teams)):
                 team["group"] = (entry.group if entry.group is not None else i % body.groups) if body.groups > 1 else 0
             members = [[i for i, team in enumerate(teams) if team["group"] == g] for g in range(body.groups)]
@@ -1950,10 +1961,14 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/matches", status_code=201)
     def create_match(slug: str, body: CreateMatch, request: Request):
+        # Only a controller may make the server fetch logos from the source site.
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            db.commit()
         logos = fixture_logos(body)
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
-            b = board(db, slug)
+            board(db, slug)  # 404 for an unknown board
             key = f"{slug}:{body.command_id}"
             fingerprint = digest("create_match:" + json.dumps(body.model_dump(mode="json"), sort_keys=True))
             receipt = db.get(Receipt, key)
@@ -2074,7 +2089,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             elif body.action == "undo":
                 if m.state["phase"] == "finished":
                     require_free_device(db, request, slug)
-                last = db.scalar(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
+                last = db.scalar(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled.is_(False))
                                  .order_by(MatchEvent.id.desc()).limit(1))
                 if not last or body.data.get("event_id") != last.id:
                     raise HTTPException(409, "undo_changed")
@@ -2139,7 +2154,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 if body.action == "period_set":
                     # Back into a period: its clock continues where that period stopped.
                     data = {"period": body.data.get("period"), "resume_ms": 0}
-                    for event in db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
+                    for event in db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled.is_(False))
                                             .order_by(MatchEvent.id)):
                         if event.payload["type"] in ("period_end", "game_end") and event.payload.get("period") == data["period"]:
                             data["resume_ms"] = min(event.payload.get("clock_ms") or 0, m.state["period_length_min"] * 60000)
