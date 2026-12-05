@@ -336,13 +336,21 @@ WORDS = {
            "group": "Gruppe {group}", "slot_group": "{rank}. Gruppe {group}", "slot_winner": "Sieger {game}",
            "slot_loser": "Verlierer {game}", "winner": "Turniersieger", "pens": "{h}:{a} i. E.",
            "stage": {"qf": "Viertelfinale", "sf": "Halbfinale", "third": "Spiel um Platz 3", "final": "Finale"},
-           "stage_short": {"qf": "VF", "sf": "HF", "third": "P3", "final": "Finale"}},
+           "stage_short": {"qf": "VF", "sf": "HF", "third": "P3", "final": "Finale"},
+           "led_schedule": "SPIELPLAN", "led_group": "GRUPPE {group}", "led_places": "ENDSTAND",
+           "led_stage": {"qf": "VF", "sf": "HF", "third": "P3", "final": "FIN"},
+           "led_cols": {"rank": "#", "team": "TEAM", "played": "SP", "won": "S", "drawn": "U", "lost": "N",
+                        "diff": "+/-", "points": "PKT", "game": "SPIEL", "no": "NR", "result": "ERG"}},
     "en": {"table": "Standings", "schedule": "Schedule", "next": "Next games", "live": "Live", "pts": "pts",
            "led_table": "TABLE", "led_next": "NEXT", "none": "No games left.",
            "group": "Group {group}", "slot_group": "{rank}. Group {group}", "slot_winner": "Winner {game}",
            "slot_loser": "Loser {game}", "winner": "Winner", "pens": "{h}–{a} on pens",
            "stage": {"qf": "Quarter-final", "sf": "Semi-final", "third": "Third place", "final": "Final"},
-           "stage_short": {"qf": "QF", "sf": "SF", "third": "3rd", "final": "Final"}},
+           "stage_short": {"qf": "QF", "sf": "SF", "third": "3rd", "final": "Final"},
+           "led_schedule": "SCHEDULE", "led_group": "GROUP {group}", "led_places": "FINAL",
+           "led_stage": {"qf": "QF", "sf": "SF", "third": "3RD", "final": "FIN"},
+           "led_cols": {"rank": "#", "team": "TEAM", "played": "P", "won": "W", "drawn": "D", "lost": "L",
+                        "diff": "+/-", "points": "PTS", "game": "GAME", "no": "NO", "result": "RES"}},
 }
 
 
@@ -353,6 +361,75 @@ def side_name(game, side, games, by_id, language, key="name"):
         return team[key]
     slot = game["slots"][0 if side == "home" else 1]
     return slot_short(slot, games) if key == "short" else slot_label(slot, games, language)
+
+
+LED_PAGE_MS = 5000      # one page of a table on the panel
+LED_MAX_ROWS = 48       # all sections together (the panel keeps them in a fixed buffer)
+LED_ROWS_SMALL = 4      # rows a 64 x 32 panel shows per page (duration of the message)
+
+
+def led_tables(language, sport, groups, games, teams, lives, places=()):
+    """Standings and schedule as tables for the LED panels (led_messages kind
+    "table"; drawn by static/led.mjs and the firmware). Columns carry a width in
+    characters and a priority: a narrow panel leaves out the higher numbers.
+    Cells are text, or [text, colour] where one cell needs another colour."""
+    w = WORDS.get(language, WORDS["de"])
+    c = w["led_cols"]
+    by_id = {t["id"]: t for t in teams}
+    football = sport == "football"
+
+    def col(key, width, align, prio, color="text"):
+        return {"label": c[key], "w": width, "align": align, "prio": prio, "color": color}
+
+    table_cols = [col("rank", 2, "r", 0, "dim"), col("team", 3, "l", 0), col("played", 2, "r", 2, "dim"),
+                  col("won", 2, "r", 4), *([col("drawn", 2, "r", 4)] if football else []), col("lost", 2, "r", 4),
+                  col("diff", 4, "r", 3), col("points", 3, "r", 1, "score")]
+    sections = []
+    if places and places[0] in by_id:
+        sections.append({"title": w["led_places"], "rows": [
+            [str(i + 1), by_id[p]["short"], "", "", *([""] if football else []), "", "", ""]
+            for i, p in enumerate(places) if p in by_id]})
+    for group in groups:
+        rows = []
+        for r in group["table"]:
+            diff = r["for"] - r["against"]
+            rows.append([str(r["rank"]), r["short"], str(r["played"]), str(r["won"]),
+                         *([str(r["drawn"])] if football else []), str(r["lost"]),
+                         f"+{diff}" if diff > 0 else str(diff), str(r["points"])])
+        title = w["led_group"].format(group=group["name"]) if group["name"] else w["led_table"]
+        sections.append({"title": title, "rows": rows})
+    table = {"cols": table_cols, "sections": sections, "page_ms": LED_PAGE_MS}
+
+    rows, start = [], None
+    for i, g in enumerate(games):
+        live = lives.get(g["match_id"]) or {}
+        stage = g.get("stage", "group")
+        several = sum(1 for x in games if x.get("stage") == stage) > 1
+        label = str(i + 1) if stage == "group" else w["led_stage"][stage] + (str(g["number"]) if several else "")
+        pair = f"{side_name(g, 'home', games, by_id, language, 'short')}-{side_name(g, 'away', games, by_id, language, 'short')}"
+        r = result_of(g, live)
+        if r:
+            outcome = f"{r[0]}:{r[1]}"
+        elif live.get("phase") not in (None, "pre_game"):
+            outcome = [f"{live['home']['score']}:{live['away']['score']}", "running"]
+            start = i if start is None else start
+        else:
+            outcome = ["-:-", "dim"]
+            start = i if start is None else start
+        rows.append([label, pair, outcome])
+    # Starts with the page of the first open game; the last one played stays in view.
+    start = max(0, (len(rows) if start is None else start) - 1)
+    offset = max(0, min(start, len(rows) - LED_MAX_ROWS))
+    schedule = {"cols": [col("no", 3, "l", 2, "dim"), col("game", 7, "l", 0), col("result", 6, "r", 1, "score")],
+                "sections": [{"title": w["led_schedule"], "rows": rows[offset:offset + LED_MAX_ROWS],
+                              "start": min(start - offset, max(0, len(rows) - offset - 1))}],
+                "page_ms": LED_PAGE_MS}
+    return {"table": table, "next": schedule}
+
+
+def led_pages(table, rows_per_page=LED_ROWS_SMALL):
+    """Pages a panel showing rows_per_page rows needs for the table."""
+    return sum(max(1, -(-len(s["rows"]) // rows_per_page)) for s in table["sections"])
 
 
 def share_texts(name, language, groups, games, teams, lives, link, tz_minutes, places=()):

@@ -905,9 +905,9 @@
   "tournament.open_public": "Public page",
   "tournament.private_note": "The scoreboard is private: viewers only see the public page once you make it public.",
   "tournament.led.title": "Show on the LED board",
-  "tournament.led.note": "Scrolls across this tournament's boards for a few seconds, then the score returns.",
+  "tournament.led.note": "Shows the standings or the schedule page by page on this tournament's boards (older panel firmware: scrolling), then the score returns.",
   "tournament.led.table": "Standings",
-  "tournament.led.next": "Next games",
+  "tournament.led.next": "Schedule",
   "tournament.led.sent": "Showing on the LED board.",
   "tournament.viewer_note": "You are viewing this tournament. Take it over with the PIN to manage it.",
   "tournament.take_over": "Take over with PIN",
@@ -1012,5 +1012,10 @@
   "one_missed": "1-pointer missed",
   "console.1pt": "1 POINT",
   "clock.apply": "Apply",
-  "clock.set_football": "Set clock"
+  "clock.set_football": "Set clock",
+  "buzzer.sound_on": "🔔 Sound on (buzzer)",
+  "buzzer.sound_off": "🔕 Sound off",
+  "shot_reset": "Shot clock reset",
+  "shot_adjust": "Shot clock adjusted",
+  "shot_clock": "Shot clock set"
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {render, wrap, WIDTH} from '../backend/score67/static/led.mjs';
+import {render, wrap, WIDTH, tableColumns, tablePages} from '../backend/score67/static/led.mjs';
 
 const game = msg => ({v: 1, mode: 'game', home: {short: 'BRA', score: 41, color: '#1d4ed8'},
   guest: {short: 'TSV', score: 38, color: '#c8102e'}, clock: {visible: false}, msg});
@@ -49,4 +49,40 @@ test('Bramfelder logo replaces the game briefly', () => {
   const feed = game({kind: 'bram', ms: 5000});
   assert.ok(lit(render(feed, 1000)) > 100);
   assert.deepEqual(render(feed, 5001).pixels, render(game(null), 5001).pixels);
+});
+
+const col = (label, w, align, prio, color = 'text') => ({label, w, align, prio, color});
+const standingsCols = [col('#', 2, 'r', 0, 'dim'), col('TEAM', 3, 'l', 0), col('SP', 2, 'r', 2, 'dim'), col('S', 2, 'r', 4),
+  col('N', 2, 'r', 4), col('+/-', 4, 'r', 3), col('PKT', 3, 'r', 1, 'score')];
+
+test('table columns: the important ones on 64 px, all on 128 px, gaps shared out', () => {
+  const narrow = tableColumns(standingsCols, 64), wide = tableColumns(standingsCols, 128);
+  assert.deepEqual(narrow.map(c => standingsCols[c.index].label), ['#', 'TEAM', 'SP', 'S', 'PKT']);   // +/- (4 wide) no longer fits
+  assert.deepEqual(wide.map(c => standingsCols[c.index].label), ['#', 'TEAM', 'SP', 'S', 'N', '+/-', 'PKT']);
+  assert.equal(narrow[0].x, 1);
+  const last = narrow[narrow.length - 1];
+  assert.equal(last.x + 3 * 4 - 1, 63);   // the last column ends at the right edge (1 px margin)
+});
+
+test('table pages: four rows on 64 × 32, eight on 64 px high; groups never share a page; start page', () => {
+  const rows = n => Array.from({length: n}, (_, i) => [String(i + 1), 'T' + i]);
+  const msg = {sections: [{title: 'A', rows: rows(5)}, {title: 'B', rows: rows(3)}]};
+  assert.deepEqual(tablePages(msg, 32).pages, [[0, 0], [0, 4], [1, 0]]);
+  assert.deepEqual(tablePages(msg, 64).pages, [[0, 0], [1, 0]]);
+  const schedule = {sections: [{title: 'S', start: 9, rows: rows(12)}]};
+  assert.equal(tablePages(schedule, 32).first, 2);
+  assert.equal(tablePages(schedule, 64).first, 1);
+});
+
+test('a table replaces the score, pages change without scrolling, larger panels get their own size', () => {
+  const msg = {kind: 'table', page_ms: 5000, ms: 30000, cols: standingsCols,
+    sections: [{title: 'TABELLE', rows: Array.from({length: 6}, (_, i) => [String(i + 1), 'T' + i, '3', '2', '1', '+4', '6'])}]};
+  const first = render(game(msg), 100), same = render(game(msg), 4900), second = render(game(msg), 5100);
+  assert.deepEqual(first.pixels, same.pixels);
+  assert.notDeepEqual(first.pixels, second.pixels);
+  assert.ok(lit(first) > 150);
+  const big = render(game(msg), 100, {width: 128, height: 64});
+  assert.equal(big.pixels.length, 128 * 64);
+  assert.ok(lit(big) > lit(first));
+  assert.deepEqual(render(game(msg), 30001).pixels, render(game(null), 30001).pixels);
 });

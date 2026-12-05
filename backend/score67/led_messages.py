@@ -10,10 +10,16 @@ import time
 
 ICONS = ("heart", "star", "basketball", "football", "trophy", "flame")
 EFFECTS = ("static", "blink", "rainbow")
-KINDS = ("text", "periods", "lead", "polonia", "bram")
+KINDS = ("text", "periods", "lead", "polonia", "bram", "table")
 MIN_SECONDS, MAX_SECONDS = 3, 60
+MAX_TABLE_SECONDS = 120   # a table pages through, twice
 MAX_TEXT = 60
 LEAD_COLUMNS = 62   # one column per pixel inside a 1 px border on 64 px
+# Tables (standings, schedule): what the panel's fixed buffers hold (firmware feed.h).
+TABLE_COLS, TABLE_SECTIONS, TABLE_ROWS, TABLE_CELL, TABLE_LABEL, TABLE_TITLE = 8, 6, 48, 7, 5, 12
+TABLE_COLORS = ("text", "dim", "score", "running", "stopped", "red")
+# Panels that draw tables (older ones get the scrolling text instead).
+TABLE_FIRMWARE = (0, 2, 9)
 # Characters the panel font has (3×5, static/led.mjs SMALL); umlauts spelled out.
 _SPELL = {"Ä": "AE", "Ö": "OE", "Ü": "UE", "ß": "SS", "’": "'", "–": "-", "—": "-"}
 _ALLOWED = re.compile(r"[^A-Z0-9 !?.,:'/<>+\-=#()*]")
@@ -73,13 +79,49 @@ def lead_curve(s, events, columns=LEAD_COLUMNS):
     return [leads[round(i * (len(leads) - 1) / (columns - 1))] for i in range(columns)]
 
 
-def create(slug, s, events, *, kind, text=None, icon=None, effect=None, color=None, seconds=8):
-    """Validated message for the board, replacing the one shown. Raises ValueError."""
+def clean_table(table):
+    """A table message as the panel can hold it: sizes capped, text in the panel
+    font, colours from TABLE_COLORS. Raises ValueError."""
+    cols = []
+    for c in (table.get("cols") or [])[:TABLE_COLS]:
+        width = max(1, min(TABLE_CELL, int(c.get("w") or 1)))
+        cols.append({"label": clean_text(c.get("label"))[:TABLE_LABEL], "w": width,
+                     "align": "r" if c.get("align") == "r" else "l", "prio": max(0, min(9, int(c.get("prio") or 0))),
+                     "color": c.get("color") if c.get("color") in TABLE_COLORS else "text"})
+    if not cols:
+        raise ValueError("table")
+
+    def cell(value, width):
+        text, color = (value[0], value[1]) if isinstance(value, (list, tuple)) else (value, None)
+        text = clean_text(str(text))[:width]
+        return [text, color] if color in TABLE_COLORS else text
+
+    sections, left = [], TABLE_ROWS
+    for sec in (table.get("sections") or [])[:TABLE_SECTIONS]:
+        if sections and not left:
+            break   # the row buffer is full: later sections would be empty
+        rows = [[cell(v, c["w"]) for v, c in zip(row, cols)] for row in (sec.get("rows") or [])[:left]]
+        left -= len(rows)
+        out = {"title": clean_text(sec.get("title"))[:TABLE_TITLE], "rows": rows}
+        if sec.get("start"):
+            out["start"] = max(0, min(len(rows) - 1, int(sec["start"])))
+        sections.append(out)
+    if not sections:
+        raise ValueError("table")
+    return {"cols": cols, "sections": sections, "page_ms": max(2000, min(20000, int(table.get("page_ms") or 5000)))}
+
+
+def create(slug, s, events, *, kind, text=None, icon=None, effect=None, color=None, seconds=8, table=None):
+    """Validated message for the board, replacing the one shown. Raises ValueError.
+    kind "table": ``table`` (cols, sections, page_ms) and ``text`` as the
+    scrolling fallback for panels that cannot draw tables."""
     if kind not in KINDS:
         raise ValueError("kind")
-    seconds = max(MIN_SECONDS, min(MAX_SECONDS, int(seconds)))
+    seconds = max(MIN_SECONDS, min(MAX_TABLE_SECONDS if kind == "table" else MAX_SECONDS, int(seconds)))
     msg = {"id": secrets.token_hex(4), "kind": kind}
-    if kind == "text":
+    if kind == "table":
+        msg.update(clean_table(table or {}), fallback=clean_text(text))
+    elif kind == "text":
         text = clean_text(text)
         if icon is not None and icon not in ICONS:
             raise ValueError("icon")
@@ -113,15 +155,25 @@ def active(slug, now=None):
     return msg
 
 
-def feed_part(slug, now=None):
-    """The ``msg`` of the compact feed: like the clock, ``ms`` left at server_now."""
+def feed_part(slug, now=None, tables=True):
+    """The ``msg`` of the compact feed: like the clock, ``ms`` left at server_now.
+    tables=False (older panel firmware): a table comes as its scrolling text."""
     now = now or time.time()
     msg = active(slug, now)
     if not msg:
         return None
-    out = {k: v for k, v in msg.items() if k != "until" and v is not None}
+    if msg["kind"] == "table" and not tables:
+        out = {"id": msg["id"], "kind": "text", "text": msg.get("fallback") or "", "effect": "static", "color": "#ffa31a"}
+    else:
+        out = {k: v for k, v in msg.items() if k not in ("until", "fallback") and v is not None}
     out["ms"] = max(0, round((msg["until"] - now) * 1000))
     return out
+
+
+def draws_tables(fw_version):
+    """Whether a panel with this firmware draws kind "table" (x.y.z, else no)."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", fw_version or "")
+    return bool(m) and tuple(int(p) for p in m.groups()) >= TABLE_FIRMWARE
 
 
 def signature(slug):

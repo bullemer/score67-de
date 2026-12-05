@@ -48,6 +48,13 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ShotClock(StrictModel):
+    """Basketball shot clock of a new game: on or off, full and short reset (s)."""
+    enabled: bool = True
+    full_s: int | None = Field(default=None, ge=1, le=99)
+    short_s: int | None = Field(default=None, ge=1, le=99)
+
+
 class Location(StrictModel):
     lat: float = Field(ge=-85, le=85, allow_inf_nan=False)
     lng: float = Field(ge=-180, le=180, allow_inf_nan=False)
@@ -197,6 +204,7 @@ class CreateBoard(StrictModel):
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
     basketball_variant: Literal["5x5", "3x3"] = "5x5"
+    shot_clock: ShotClock | None = None
     location: Location | None = None
     # Optional, e.g. from a fussball.de / basketball-bund.net lookup (fixture = its result).
     home: str | None = Field(default=None, max_length=60)
@@ -253,10 +261,24 @@ class CreateMatch(StrictModel):
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
     basketball_variant: Literal["5x5", "3x3"] = "5x5"
+    shot_clock: ShotClock | None = None
     home_short: str | None = Field(default=None, max_length=SHORT_MAX)
     away_short: str | None = Field(default=None, max_length=SHORT_MAX)
     fixture: dict | None = None
     fixture_logos: bool = False
+
+
+def shot_of(body):
+    """The shot clock config of a create request for initial_state (None = none)."""
+    if body.sport != "basketball" or body.shot_clock is None:
+        return None
+    return body.shot_clock.model_dump(exclude_none=True)
+
+
+def shot_config(state):
+    """The shot clock config a following game takes over from state (None = none)."""
+    sc = state.get("shot_clock")
+    return {"enabled": sc["enabled"], "full_s": sc["full_s"], "short_s": sc["short_s"]} if sc else None
 
 
 def variant_of(body):
@@ -303,6 +325,7 @@ class CreateTournament(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     sport: Literal["football", "basketball"] = "football"
     basketball_variant: Literal["5x5", "3x3"] = "5x5"
+    shot_clock: ShotClock | None = None
     language: Literal["de", "en"] = "de"
     starts_at: int = Field(ge=0, le=MAX_TIME_MS)       # ms
     periods: int = Field(default=1, ge=1, le=4)
@@ -944,7 +967,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             b.owner_id = account.id if account else None
             db.add(b)
             db.flush()
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body), shot_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             db.add(Match(id=match_id, slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -1796,7 +1819,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                                for i, ko in enumerate(plan))]
         retime(t)
         for g in t.games[first:]:
-            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport, variant=t.settings.get("variant"))
+            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport, variant=t.settings.get("variant"),
+                              shot_clock=t.settings.get("shot_clock"))
             for i, side in enumerate(("home", "away")):
                 s[side].update(**placeholder(t, g["slots"][i], b.language))
             db.add(Match(id=g["match_id"], slug=t.slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
@@ -1889,14 +1913,15 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             settings = {"periods": body.periods, "minutes": body.minutes, "break_minutes": body.break_minutes,
                         "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz,
                         "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place,
-                        **({"variant": "3x3"} if variant_of(body) else {})}
+                        **({"variant": "3x3"} if variant_of(body) else {}),
+                        **({"shot_clock": shot_of(body)} if shot_of(body) else {})}
             starts_at = body.starts_at / 1000
             plan = tournament.group_order(members)
             knockout = tournament.knockout_plan(body.groups, body.knockout, body.third_place)
             games = []
             times = tournament.game_times(starts_at, settings, len(plan) + len(knockout))
             for (h, a, g), at in zip(plan, times):
-                s = initial_state(body.periods, body.minutes, body.sport, variant=variant_of(body))
+                s = initial_state(body.periods, body.minutes, body.sport, variant=variant_of(body), shot_clock=shot_of(body))
                 for side, team in (("home", teams[h]), ("away", teams[a])):
                     s[side].update(name=team["name"], short=team["short"], color=team["color"], squad=deepcopy(team["players"]))
                 m = Match(id=str(uuid4()), slug=slug, state=s, created_at=now, scheduled_at=at)
@@ -1992,7 +2017,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/tournament/led")
     def tournament_led(slug: str, body: TournamentLed, request: Request):
-        """Standings or the next games as a scrolling text on the board's LED panels."""
+        """Standings or the schedule as a paged table on the board's LED panels
+        (panel firmware before 0.2.9 and other clients without tables: scrolling text)."""
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
             b = board(db, slug)
@@ -2002,11 +2028,13 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             lives = tournament_lives(db, b, t)
             refresh_knockout(db, b, t, lives)
             groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
-            text = tournament.led_texts(b.language, groups, t.games, t.teams, lives, tournament.podium(t.games, lives))[body.show]
+            places = tournament.podium(t.games, lives)
+            text = tournament.led_texts(b.language, groups, t.games, t.teams, lives, places)[body.show]
+            table = tournament.led_tables(b.language, t.sport, groups, t.games, t.teams, lives, places)[body.show]
             db.commit()
-            # Long enough to scroll through about twice (8 px per character at ~12 px/s).
-            seconds = max(10, min(60, len(text) * 8 * 2 // 12))
-            return led_messages.create(slug, state(db, b), [], kind="text", text=text, seconds=seconds)
+            # Every page of a 64 x 32 panel twice (larger panels show more rows per page).
+            seconds = max(10, min(led_messages.MAX_TABLE_SECONDS, tournament.led_pages(table) * table["page_ms"] * 2 // 1000))
+            return led_messages.create(slug, state(db, b), [], kind="table", table=table, text=text, seconds=seconds)
 
     @app.post("/api/s/{slug}/matches", status_code=201)
     def create_match(slug: str, body: CreateMatch, request: Request):
@@ -2029,7 +2057,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 raise HTTPException(422, "schedule_future")
             if not body.home.strip() or not body.away.strip():
                 raise HTTPException(422, "invalid_value")
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body), shot_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             m = Match(id=str(uuid4()), slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -2122,7 +2150,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     raise HTTPException(409, "game_running")
                 new = Match(id=str(uuid4()), slug=slug,
                             state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size"),
-                                                variant=m.state.get("variant")))
+                                                variant=m.state.get("variant"), shot_clock=shot_config(m.state)))
                 if m.state["sport"] == "tennis":
                     from .tennis import initial
                     t = m.state["tennis"]
@@ -2366,7 +2394,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             common["code"] = claim_code(db, d, now)
         if not b:
             return display_feed.payload(mode="idle", **common)
-        return display_feed.payload(mode="game", s=state(db, b), msg=led_messages.feed_part(b.slug), lang=b.language, **common)
+        msg = led_messages.feed_part(b.slug, tables=led_messages.draws_tables(d.fw_version))
+        return display_feed.payload(mode="game", s=state(db, b), msg=msg, lang=b.language, **common)
 
     def device_status(db, d, message):
         """Status a device reports over its socket: {"fw": "0.1.0", "rssi": -61, "uptime": 3600}."""

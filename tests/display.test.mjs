@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {clockText, periodLabel, eventTime, DelayedStates} from '../backend/score67/static/common.mjs';
+import {clockText, periodLabel, eventTime, DelayedStates, shotMs, shotText} from '../backend/score67/static/common.mjs';
 const state = () => ({period: 1, period_count: 2, period_length_min: 45,
   clock: {enabled:true, direction:'up', running:true, elapsed_ms:0, started_at:1000}});
 test('clock uses elapsed timestamps, compensates delay, and shows added time', () => {
@@ -77,4 +77,23 @@ test('basketball entries show the played game time counting up', () => {
   assert.equal(eventTime(entry(4, 600000), s, {}), '40:00');
   assert.equal(eventTime(entry(5, 61000, 300000), s, {}), '41:01');
   assert.equal(eventTime(entry(6, 0, 300000), s, {}), '45:00');
+});
+
+test('shot clock counts down, hides when switched off or the game clock has less time', () => {
+  const s = {sport: 'basketball', phase: 'period_running', period: 1, period_count: 4, period_length_min: 1,
+    clock: {enabled: true, direction: 'down', running: true, elapsed_ms: 0, started_at: 0},
+    shot_clock: {enabled: true, full_s: 24, short_s: 14, remaining_ms: 24000, running: true, started_at: 0}};
+  assert.equal(shotMs(s, 4000), 20000);
+  assert.equal(shotMs(s, 30000), 0);
+  s.shot_clock.started_at = 40000;
+  assert.equal(shotMs(s, 40000), null);            // 20 s game < 24 s shot
+  s.shot_clock.remaining_ms = 14000;
+  assert.equal(shotMs(s, 41000), 13000);
+  s.phase = 'break';
+  assert.equal(shotMs(s, 41000), null);
+  s.phase = 'period_running'; s.shot_clock.enabled = false;
+  assert.equal(shotMs(s, 41000), null);
+  assert.equal(shotText(13000), '13');
+  assert.equal(shotText(4300), '4.3');
+  assert.equal(shotText(0), '0');
 });

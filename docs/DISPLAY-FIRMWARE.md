@@ -57,7 +57,7 @@ Ein kleiner Zustandsautomat: WLAN → Registrieren → (Code zeigen) → Verbind
 
 ### WLAN
 
-- WiFiManager-Portal (Hotspot „score67-XXXX“, XXXX = Ende der MAC) **nur**, wenn keine Zugangsdaten gespeichert sind oder UP 5 s gehalten wird.
+- WiFiManager-Portal (Hotspot „score67-XXXX“, XXXX = Ende der MAC) **nur**, wenn keine Zugangsdaten gespeichert sind oder UP 5 s gehalten wird. Ab 0.2.8 mit **WPA2-Passwort** (8 Ziffern je Tafel, nach Werksreset neu), das die Tafel bei offenem Hotspot anzeigt („PW 12345678“).
 - **Bis zu 3 Netze** speichern (z. B. Vereins-WLAN und Handy-Hotspot) und reihum versuchen. Kein automatischer Wechsel ins Portal, wenn ein Netz fehlt – der Hotspot wird oft erst später eingeschaltet; die Tafel versucht es im Hintergrund weiter.
 - **Nur 2,4 GHz:** Beim iPhone-Hotspot „Maximale Kompatibilität“ einschalten.
 
@@ -97,12 +97,26 @@ Im Spiel kann der Feed ein Feld `msg` tragen. Solange es gilt, zeichnet die Tafe
 - `kind: "text"`: `text` ist schon bereinigt (Großbuchstaben, Umlaute ausgeschrieben, nur Zeichen der 3×5-Schrift). Schrift doppelt (6×10, 8 px je Zeichen, 8 Zeichen auf 64 px). Ohne Bild: passt der Text in 1–2 Zeilen à 8 Zeichen, steht er mittig, sonst läuft er (24 px/s). Mit Bild: 12×12-Bild oben mittig, Text darunter (1 Zeile oder Lauftext). Nur Bild: doppelt groß. `icon`: heart, star, basketball, football, trophy, flame. `effect`: static, blink (500 ms an/aus), rainbow (Farbe je Zeichen wandert).
 - `kind: "periods"`: `periods` = [[heim, gast], …] Punkte je Periode, dazu `home`/`guest` mit `short`, `color` – Balkenpaare je Periode, Nummer darunter.
 - `kind: "lead"`: `lead` = 62 Werte (Führung Heim, negativ = Gast) – Säulen nach oben/unten von einer Mittellinie.
+- `kind: "table"` (ab Firmware 0.2.9, Turnier → „Auf der LED-Tafel zeigen“): Tabelle oder Spielplan als **seitenweise Tabelle** statt Lauftext.
+
+  ```json
+  "msg": {"id": "…", "kind": "table", "page_ms": 5000, "ms": 40000,
+          "cols": [{"label": "#", "w": 2, "align": "r", "prio": 0, "color": "dim"}, …],
+          "sections": [{"title": "GRUPPE A", "rows": [["1", "RUD", "4", "+12", "10"], …]},
+                       {"title": "SPIELPLAN", "start": 5, "rows": [["6", "RUD-LEB", ["-:-", "dim"]], …]}]}
+  ```
+
+  - Zeile 1 (y 1): Titel des Abschnitts (orange) links, rechts „Seite/Seiten“ (grau), wenn es mehr als eine Seite gibt. Auf 64 px hohen Tafeln (64×64, 128×64, 2×2) in y 8 die Spaltenköpfe (grau), Zeilen ab y 14; auf 64×32 Zeilen ab y 8, ohne Köpfe. Eine Zeile = 6 px (3×5-Schrift + 1): 4 Zeilen auf 64×32, 8 auf 64 px Höhe.
+  - Spalten: `w` Zeichen breit, `align` l/r, `color` text, dim, score, running, stopped, red. Es kommen so viele Spalten, wie in die Breite passen – zuerst die mit der kleinsten `prio`, dann in Tabellenreihenfolge, mindestens 3 px Abstand; der übrige Platz wird auf die Abstände verteilt. Tabelle auf 64 px: Platz, Team, Spiele, Siege, Punkte; auf 128 px dazu U/N und Tor-/Korbdifferenz. Spielplan auf 64 px: Spiel, Ergebnis (offene Spiele: grau `-:-`, laufende: grün); auf 128 px dazu Nr./Runde.
+  - Eine Zelle ist Text oder `[text, farbe]`. Jeder Abschnitt (Gruppe) hat eigene Seiten; die Seite wechselt alle `page_ms` ohne Laufen. `start` (Spielplan): mit der Seite dieser Zeile beginnen (das zuletzt gespielte und die nächsten Spiele).
+  - Grenzen (Server kürzt): 8 Spalten, 6 Abschnitte, 48 Zeilen, 7 Zeichen je Zelle, Titel 12 Zeichen. Der Feed bleibt unter 8 KB.
+  - Ältere Firmware (vor 0.2.9) bekommt statt der Tabelle den bisherigen Lauftext (`kind: "text"`); der Server entscheidet nach der gemeldeten Firmware-Version.
 
 Senden: Konsole → Tab **LED** (`POST /api/s/<code>/led/message`, Stopp per `DELETE`). Bilder, Schrift und Layout: `static/led.mjs` (Referenz, Tests in `tests/led.test.mjs`).
 
 ### Panelgrößen
 
-Das Layout ist pro Panelgröße in der Firmware festgelegt; der Server schickt nur Daten, nie Pixel. Die Tafel meldet ihre Größe im Status (`{"panel": "64x32", …}`). Für eine weitere Größe (z. B. 128×64 aus 2×2 Panels) kommen ein eigenes Layout in `led.mjs` und der Firmware dazu – Feed und App bleiben gleich.
+Das Layout ist pro Panelgröße in der Firmware festgelegt; der Server schickt nur Daten, nie Pixel. Tabellen (`kind: "table"`) nutzen die ganze Fläche (64×32, 64×64, 128×64); alles andere zeichnet 64×32, auf 64 px hohen Tafeln mittig oder im eigenen großen Layout. Die Tafel meldet ihre Größe im Status (`{"panel": "64x32", …}`). Für eine weitere Größe (z. B. 128×64 aus 2×2 Panels) kommen ein eigenes Layout in `led.mjs` und der Firmware dazu – Feed und App bleiben gleich.
 
 ### Uhr
 
@@ -121,7 +135,7 @@ Gestoppt wird `clock.ms` direkt angezeigt. Bei 0:00 bleibt sie stehen und blinkt
 - **Hardware-Watchdog**: hängt die Hauptschleife > 10 s, startet die Tafel neu und zeigt danach den letzten Stand wieder an, sobald verbunden.
 - **Heap prüfen**, ArduinoJson mit festem Puffer (eine Nachricht ist < 1 KB).
 - **Zertifikate**: ISRG Root X1 **und** X2 einbauen (oder das Zertifikats-Bundle des ESP32-Cores), damit ein Kettenwechsel von Let's Encrypt die Tafeln nicht trennt.
-- Offline: letzter Stand bleibt, Uhr läuft lokal weiter, roter Punkt.
+- Offline: letzter Stand bleibt, roter Punkt. Ab 0.2.8 bleibt die Uhr beim Verbindungsverlust stehen (der Schreiber hat sie vielleicht gestoppt); vorher zeigte die Tafel offline das Logo statt des Spielstands.
 
 ### Status an den Server
 
@@ -200,7 +214,7 @@ lib_deps =
 
 - **Erstes Flashen:** `pio run -t upload` per USB-C; ohne Port: BOOT halten, RESET kurz, BOOT los.
 - **Web-Flasher** (für Vereine, ohne Entwicklungsumgebung): Seite auf score67.de mit ESP Web Tools; Manifest + zusammengeführtes Image (`esptool.py merge_bin`).
-- **OTA – Server-Seite umgesetzt (5. Oktober 2026):** Releases liegen in score67 (Tabelle `firmware_release`). Hochladen mit `tools/fw_release.py upload firmware.bin 0.2.0` (Operator-Token `FIRMWARE_ADMIN_TOKEN`); neue Versionen starten im Kanal **test** und gehen nur an Tafeln mit „Beta-Firmware erhalten“, danach `channel 0.2.0 stable` für alle, `off` zieht sie zurück. Der kompakte Feed enthält `firmware: {version, url, sha256, size}`, sobald für die Tafel eine neuere Version freigegeben ist. Die Tafel installiert **nur ohne laufendes Spiel**, lädt `/fw/<version>.bin` mit ihrem Token, rechnet beim Download die SHA-256 mit (`HTTPUpdate` prüft sie nicht selbst), meldet `{"ota": "downloading 0.2.0" / "failed: sha256" / "installed 0.2.0"}` und nach dem Neustart ihre neue `fw`. Rollback über einen **Boot-Zähler im NVS** (der Bootloader-Rollback ist im Standard-Arduino-Build abgeschaltet): gilt als gut erst nach erfolgreicher Verbindung zu score67.de, sonst nach 3 Fehlstarts zurück zur alten Partition. `tools/display_sim.py --fw=0.1.0` spielt den Ablauf ohne Hardware durch.
+- **OTA – Server-Seite umgesetzt (5. Oktober 2026):** Releases liegen in score67 (Tabelle `firmware_release`). Hochladen mit `tools/fw_release.py upload firmware.bin 0.2.0` (Operator-Token `FIRMWARE_ADMIN_TOKEN`); neue Versionen starten im Kanal **test** und gehen nur an Tafeln mit „Beta-Firmware erhalten“, danach `channel 0.2.0 stable` für alle, `off` zieht sie zurück. Der kompakte Feed enthält `firmware: {version, url, sha256, size}`, sobald für die Tafel eine neuere Version freigegeben ist. Die Tafel installiert **nur ohne laufendes Spiel**, lädt `/fw/<version>.bin` mit ihrem Token, rechnet beim Download die SHA-256 mit (`HTTPUpdate` prüft sie nicht selbst), meldet `{"ota": "downloading 0.2.0" / "failed: sha256" / "installed 0.2.0"}` und nach dem Neustart ihre neue `fw`. Rollback über einen **Boot-Zähler im NVS** (der Bootloader-Rollback ist im Standard-Arduino-Build abgeschaltet): gilt als gut erst nach erfolgreicher Verbindung zu score67.de, sonst nach 3 Fehlstarts zurück zur alten Partition. Ab 0.2.8 merkt sich die alte Firmware eine so zurückgerollte Version (NVS `s67-ota-bad`) und installiert sie nicht erneut (Status `skipped <version>: rolled back`). `tools/display_sim.py --fw=0.1.0` spielt den Ablauf ohne Hardware durch.
 
 ## Betrieb vor Ort
 

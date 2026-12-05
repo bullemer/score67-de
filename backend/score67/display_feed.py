@@ -6,7 +6,7 @@ language- or rule-dependent (short period labels, which fouls to show,
 the clock value), so the firmware only draws. Always the complete state,
 never a diff; ``seq`` increases so the device can drop stale messages.
 See docs/DISPLAY-API.md."""
-from .domain import elapsed, period_ms
+from .domain import elapsed, period_ms, shot_remaining, shot_visible
 
 FORMAT_VERSION = 1
 
@@ -50,6 +50,17 @@ def clock(s, now_ms):
             "ms": start + spent, "at": now_ms}
 
 
+def shot(s, now_ms):
+    """The basketball shot clock as shown at ``now_ms``, same shape as clock();
+    hidden without one, outside a period and once the game clock has less
+    time left (domain.shot_visible)."""
+    if not shot_visible(s, now_ms):
+        return {"visible": False}
+    sc = s["shot_clock"]
+    left = shot_remaining(s, now_ms)
+    return {"visible": True, "running": bool(sc.get("running")) and left > 0, "ms": left, "at": now_ms}
+
+
 def team(s, side):
     t = s.get(side) or {}
     counters = t.get("counters") or {}
@@ -76,7 +87,7 @@ def payload(*, now_ms, name, brightness, identify, mode, code=None, s=None, firm
     if mode == "game" and s is not None:
         out.update(sport=s.get("sport"), phase=s.get("phase"), period=period_label(s),
                    home=team(s, "home"), guest=team(s, "away"), possession=s.get("possession"),
-                   clock=clock(s, now_ms))
+                   clock=clock(s, now_ms), shot=shot(s, now_ms))
         if msg:
             out["msg"] = msg   # shown instead of the score for msg.ms (led_messages)
     return out

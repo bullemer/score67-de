@@ -905,9 +905,9 @@
   "tournament.open_public": "Öffentliche Seite",
   "tournament.private_note": "Das Scoreboard ist privat: Zuschauer sehen die öffentliche Seite erst, wenn du es öffentlich machst.",
   "tournament.led.title": "Auf der LED-Tafel zeigen",
-  "tournament.led.note": "Läuft ein paar Sekunden als Lauftext über die Tafeln dieses Turniers, dann wieder der Spielstand.",
+  "tournament.led.note": "Zeigt die Tabelle oder den Spielplan seitenweise auf den Tafeln dieses Turniers (ältere Tafel-Firmware: als Lauftext), danach wieder den Spielstand.",
   "tournament.led.table": "Tabelle",
-  "tournament.led.next": "Nächste Spiele",
+  "tournament.led.next": "Spielplan",
   "tournament.led.sent": "Wird auf der LED-Tafel gezeigt.",
   "tournament.viewer_note": "Du siehst das Turnier. Zum Verwalten das Turnier mit der PIN übernehmen.",
   "tournament.take_over": "Mit PIN übernehmen",
@@ -1012,5 +1012,10 @@
   "one_missed": "1er daneben",
   "console.1pt": "1 PUNKT",
   "clock.apply": "Übernehmen",
-  "clock.set_football": "Uhr stellen"
+  "clock.set_football": "Uhr stellen",
+  "buzzer.sound_on": "🔔 Ton an (Summer)",
+  "buzzer.sound_off": "🔕 Ton aus",
+  "shot_reset": "Wurfuhr zurückgesetzt",
+  "shot_adjust": "Wurfuhr korrigiert",
+  "shot_clock": "Wurfuhr eingestellt"
 }

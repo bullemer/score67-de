@@ -148,8 +148,9 @@ void portalRedirect() {
 }
 char deviceKey[48] = "", token[64] = "";
 bool socketOpen = false;
+int socketFailures = 0;   // connections in a row that brought no feed: the reconnect wait grows
 char otaStatus[60] = "";
-char lastFeed[4096];   // the newest message, parsed in loop() (the callback must stay short)
+char lastFeed[8192];   // the newest message, parsed in loop() (the callback must stay short; tables need room)
 volatile bool feedPending = false;
 
 void randomKey(char *out, int length) {
@@ -171,11 +172,12 @@ void socketEvent(WStype_t type, uint8_t *payload, size_t length) {
     case WStype_DISCONNECTED:
       if (socketOpen) Serial.println("[net] socket closed");
       socketOpen = false;
-      // No feed since this socket was opened: the handshake was refused (token
-      // unknown, e.g. after a server change) or it closed right away (panel
-      // removed in the app, code 1008). Three times in a row: register again.
-      if (st.state == NetState::CONNECTING || st.lastMessageAt < st.connectedAt) st.failures++;
-      else st.failures = 0;
+      // Only a refused handshake (HTTP 401/403/404: token unknown, panel
+      // removed in the app) counts towards registering again. A lost or
+      // half-open connection (bad Wi-Fi, server restart) does not: registering
+      // is limited per IP, and the token is still good.
+      if (length >= 6 && !memcmp(payload, "HTTP 4", 6)) st.failures++;
+      if (st.lastMessageAt < st.connectedAt || st.state == NetState::CONNECTING) socketFailures++;
       if (st.state != NetState::PORTAL && st.state != NetState::WIFI_CONNECTING) st.state = NetState::OFFLINE;
       break;
     case WStype_TEXT:
@@ -206,6 +208,18 @@ void Net::loadIdentity() {
   String id = prefs.getString("display_id", "");
   strncpy(st.displayId, id.c_str(), sizeof st.displayId - 1);
   st.haveToken = token[0] != 0;
+  // Setup hotspot password: 8 digits per panel, shown on the LEDs while the
+  // hotspot is open (someone standing next to the panel can read it, a
+  // neighbour cannot change the Wi-Fi). New after a factory reset.
+  String pass = prefs.getString("ap_pass", "");
+  if (pass.length() != 8) {
+    char digits[9];
+    for (int i = 0; i < 8; i++) digits[i] = '0' + esp_random() % 10;
+    digits[8] = 0;
+    prefs.putString("ap_pass", digits);
+    pass = digits;
+  }
+  strncpy(st.apPass, pass.c_str(), sizeof st.apPass - 1);
 }
 
 void Net::startPortal() {
@@ -218,7 +232,7 @@ void Net::startPortal() {
   WiFi.macAddress(mac);
   snprintf(st.apName, sizeof st.apName, "score67-%02X%02X", mac[4], mac[5]);
   WiFi.mode(WIFI_AP_STA);
-  if (!WiFi.softAP(st.apName)) { Serial.println("[net] hotspot start failed"); st.state = NetState::OFFLINE; return; }
+  if (!WiFi.softAP(st.apName, st.apPass)) { Serial.println("[net] hotspot start failed"); st.state = NetState::OFFLINE; return; }
   strncpy(st.apIp, WiFi.softAPIP().toString().c_str(), sizeof st.apIp - 1);
   dns.start(53, "*", WiFi.softAPIP());
   WiFi.scanNetworks(true);   // async; the page shows what is there by the time it is opened
@@ -265,7 +279,7 @@ void Net::startPortal() {
   portalMessage[0] = 0;
   portalIdle = millis();
   st.state = NetState::PORTAL;
-  Serial.printf("[net] portal: hotspot %s at %s\n", st.apName, st.apIp);
+  Serial.printf("[net] portal: hotspot %s password %s at %s\n", st.apName, st.apPass, st.apIp);
 }
 
 void Net::stopPortal(int prefer) {
@@ -476,6 +490,18 @@ void Net::checkUpdate(const FeedFirmware &offer) {
   static uint32_t lastAttempt = 0;
   static bool attempted = false;
   if (!offer.present || !socketOpen || (attempted && millis() - lastAttempt < 300000)) return;
+  {
+    // A release that did not start (rolled back, see otaBootCheck) is never installed again.
+    Preferences bad;
+    if (bad.begin("s67-ota-bad", true)) {
+      String rejected = bad.getString("version", "");
+      bad.end();
+      if (rejected.length() && rejected == offer.version) {
+        if (strncmp(otaStatus, "skipped", 7)) { snprintf(otaStatus, sizeof otaStatus, "skipped %s: rolled back", offer.version); sendStatus(); }
+        return;
+      }
+    }
+  }
   attempted = true; lastAttempt = millis();
   // Only download an image from this server's fixed release endpoint.
   char expectedPath[64];
@@ -521,13 +547,17 @@ void Net::checkUpdate(const FeedFirmware &offer) {
     Preferences rollback;
     ok = rollback.begin("s67-ota", false);
     if (ok) {
-      ok = rollback.putUInt("previous", running->address) && rollback.putUInt("target", next->address) && rollback.putUInt("boots", 0);
+      ok = rollback.putUInt("previous", running->address) && rollback.putUInt("target", next->address) && rollback.putUInt("boots", 0) &&
+           rollback.putString("version", offer.version);
       rollback.end();
     }
     if (ok) ok = Update.end();
   }
   if (!ok) {
     Update.abort();
+    // Not installed: no trial boot pending (else the next boot would count this version as rolled back).
+    Preferences rollback;
+    if (rollback.begin("s67-ota", false)) { rollback.clear(); rollback.end(); }
     if (strncmp(otaStatus, "failed:", 7)) strlcpy(otaStatus, "failed: download", sizeof otaStatus);
     http.end(); sendStatus(); return;
   }
@@ -574,16 +604,21 @@ void Net::loop() {
     st.haveToken = false;
     socket.disconnect();
     st.state = NetState::REGISTERING;
-    nextAttempt = 0;
+    // The wait grows with every refusal and is only reset by a feed, so a
+    // token that keeps being refused costs at most a few registrations per hour.
+    nextAttempt = now + backoff * 1000;
+    backoff = backoff < 300 ? backoff * 2 : 300;
   }
+  // The library reconnects on its own; wait longer while connections bring no feed (5 s .. 60 s).
+  int wait = 5000 << (socketFailures < 4 ? socketFailures : 4);
+  socket.setReconnectInterval(wait < 60000 ? wait : 60000);
   if ((st.state == NetState::REGISTERING || st.state == NetState::OFFLINE) && now >= nextAttempt) {
     bool ok = st.haveToken || registerDevice();
     if (ok) {
-      backoff = 1;
       openSocket();
     } else {
       nextAttempt = now + backoff * 1000;
-      backoff = backoff < 30 ? backoff * 2 : 30;
+      backoff = backoff < 300 ? backoff * 2 : 300;
     }
   }
   socket.loop();
@@ -593,6 +628,8 @@ void Net::loop() {
     if (parseFeed(lastFeed, feed)) {
       st.lastMessageAt = now;
       st.failures = 0;
+      socketFailures = 0;
+      backoff = 1;
       if (onFeed) onFeed(feed);
     } else {
       Serial.println("[net] bad feed json");
