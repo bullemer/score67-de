@@ -98,7 +98,7 @@ The same `device_key` again returns a **new token** (the old one stops working) 
 - `seq` increases; drop messages with a lower `seq` than the last one processed.
 - `period`: short ASCII label made by the server — `Q1`–`Q4` (4 periods), `H1`/`H2` (halves), `5/8` (other formats), `OT1` (overtime), empty before kickoff.
 - `clock.ms` is the value shown at `server_now`: basketball counts **down** the period, football counts **up** across halves (2nd half starts at 45:00 for 2 × 45). While `running`, the device adds/subtracts its own elapsed time since the message arrived; no NTP needed. `{"visible": false}` before kickoff or without time keeping.
-- `shot`: the basketball shot clock in the same shape as `clock` (always counting down, `ms` = left at `server_now`). `{"visible": false}` without a shot clock, outside a period, or once the game clock has less time left than the shot clock. Firmware that does not know `shot` ignores it.
+- `shot`: the basketball shot clock in the same shape as `clock` (`{"visible", "running", "ms", "at"}`, always counting down, `ms` = left at `server_now`; the device counts on locally and stops at 0). `{"visible": false}` without a shot clock, outside a period, or once the game clock has less time left than the shot clock. Firmware 0.2.10+ draws it; older panels ignore the key.
 - `fouls`: basketball team fouls when the game counts team fouls, else `null`; `red_cards` for football.
 - `msg` (optional): a message shown instead of the score for `msg.ms` (text, charts, tables); see DISPLAY-FIRMWARE.md "Nachrichten und Grafiken". `kind: "table"` (tournament standings and schedule as paged tables) goes only to panels reporting firmware 0.2.9 or newer; older ones get the same content as `kind: "text"` (scrolling).
 

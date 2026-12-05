@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {render, wrap, WIDTH, tableColumns, tablePages} from '../backend/score67/static/led.mjs';
+import {render, wrap, WIDTH, tableColumns, tablePages, shotText, COLORS} from '../backend/score67/static/led.mjs';
 
 const game = msg => ({v: 1, mode: 'game', home: {short: 'BRA', score: 41, color: '#1d4ed8'},
   guest: {short: 'TSV', score: 38, color: '#c8102e'}, clock: {visible: false}, msg});
@@ -85,4 +85,29 @@ test('a table replaces the score, pages change without scrolling, larger panels 
   assert.equal(big.pixels.length, 128 * 64);
   assert.ok(lit(big) > lit(first));
   assert.deepEqual(render(game(msg), 30001).pixels, render(game(null), 30001).pixels);
+});
+
+test('shot clock: whole seconds, tenths below 5 s, 0 at the end', () => {
+  assert.equal(shotText(24000), '24');
+  assert.equal(shotText(14999), '14');
+  assert.equal(shotText(4999), '4.9');
+  assert.equal(shotText(4999, false), '4');
+  assert.equal(shotText(0), '0');
+  assert.equal(shotText(-50), '0');
+});
+
+test('shot clock is drawn in red for basketball only, blinks at 0, hidden when not visible', () => {
+  const base = {v: 1, mode: 'game', sport: 'basketball', phase: 'period_running', period: 'Q1',
+    home: {short: 'BRA', score: 2, color: '#1d4ed8'}, guest: {short: 'TSV', score: 0, color: '#c8102e'},
+    clock: {visible: true, running: true, direction: 'down', ms: 300000}};
+  const red = (feed, t, size = {}) => render(feed, t, size).pixels.filter(p => p === COLORS.red).length;
+  const running = {...base, shot: {visible: true, running: true, ms: 2000}};
+  assert.ok(red(running, 0) > 0);
+  assert.ok(red(running, 2100) > 0);      // at 0, blink on
+  assert.equal(red(running, 2300), 0);    // blink off
+  assert.ok(red(running, 6000) > 0);      // after 3 s it stays lit
+  assert.equal(red({...base, shot: {visible: false, running: true, ms: 2000}}, 0), 0);
+  assert.equal(red({...running, sport: 'football'}, 0), 0);
+  assert.ok(red(running, 0, {width: 64, height: 64}) > 0);
+  assert.equal(render(running, 0, {width: 128, height: 64}).pixels.length, 128 * 64);
 });

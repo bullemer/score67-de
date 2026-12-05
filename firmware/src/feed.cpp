@@ -104,6 +104,13 @@ bool parseFeed(const char *json, Feed &feed) {
     f.clock.down = strcmp(c["direction"] | "up", "down") == 0;
     f.clock.ms = c["ms"] | 0L;
   }
+  JsonObjectConst sc = doc["shot"];
+  if (!sc.isNull()) {
+    f.shot.visible = sc["visible"] | false;
+    f.shot.running = sc["running"] | false;
+    f.shot.down = true;
+    f.shot.ms = sc["ms"] | 0L;
+  }
   JsonObjectConst m = doc["msg"];
   if (!m.isNull()) {
     f.msg.present = true;

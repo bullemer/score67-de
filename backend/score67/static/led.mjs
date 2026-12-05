@@ -119,15 +119,40 @@ function clockText(ms, down) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function drawClock(frame, value, y, color) {
+const clockWidth = value => [...value].reduce((w, ch) => w + (/\d/.test(ch) ? 6 : 2), -1);
+
+// Returns the left edge; `on` false draws nothing (blinking), same position.
+function drawClock(frame, value, y, color, on = true) {
   // 5×7 digits, 1 px apart; colon and dot are 1 px wide.
-  const width = [...value].reduce((w, ch) => w + (/\d/.test(ch) ? 6 : 2), -1);
-  let x = Math.round((WIDTH - width) / 2);
+  const left = Math.round((WIDTH - clockWidth(value)) / 2);
+  let x = left;
   for (const ch of value) {
+    if (!on) break;
     if (/\d/.test(ch)) { frame.glyph(CLOCK[ch], 5, x, y, color); x += 6; }
     else if (ch === ':') { frame.set(x, y + 2, color); frame.set(x, y + 4, color); x += 2; }
     else { frame.set(x, y + 6, color); x += 2; }
   }
+  return left;
+}
+
+// Shot clock: whole seconds, tenths below 5 s, "0" at the end.
+export function shotText(ms, tenths = true) {
+  if (ms <= 0) return '0';
+  if (tenths && ms < 5000) return `${Math.floor(ms / 1000)}.${Math.floor((ms % 1000) / 100)}`;
+  return String(Math.floor(ms / 1000));
+}
+
+// The shot clock as shown `sinceMs` after the feed, or null (none, hidden,
+// not basketball). It counts down like the game clock and stops at 0, where it
+// blinks for 3 s (the panel has no buzzer); a clock stopped at 0 stays lit.
+function shotShown(feed, sinceMs, tenths = true) {
+  const s = feed.shot;
+  if (!s || !s.visible || feed.sport !== 'basketball' || feed.phase === 'finished') return null;
+  const ms = s.running ? Math.max(0, (s.ms || 0) - sinceMs) : Math.max(0, s.ms || 0);
+  const over = s.running ? sinceMs - (s.ms || 0) : -1;
+  const on = !(s.running && over >= 0 && over < 3000 && Math.floor(over / 250) % 2 === 1);
+  const text = shotText(ms, tenths);
+  return {text, on, width: clockWidth(text)};
 }
 
 function drawScore(frame, value, rightEdge, leftStart, narrow) {
@@ -137,12 +162,80 @@ function drawScore(frame, value, rightEdge, leftStart, narrow) {
   for (const ch of digits) { frame.glyph(font[ch], narrow ? 4 : 5, x, 8, COLORS.score, 2); x += w + gap; }
 }
 
+// 3×5 text doubled like Frame.big, spelled as the panel font has it.
+function bigText(frame, value, x, y, color) {
+  frame.big(String(value).toUpperCase().replaceAll('Ä', 'A').replaceAll('Ö', 'O').replaceAll('Ü', 'U'), x, y, color);
+}
+const bigWidth = value => [...String(value)].length * 8 - 2;
+
+// A game on a 64 px high board (64×64, 128×64): names and clock doubled, the
+// score in 3× or 2× digits. Port of the firmware's own layout (render.cpp).
+//   y 3–12 names (shot clock between them), 15 possession, 17/20 score,
+//   46 period / team fouls, 52 clock (50 ENDE).
+function renderTall(frame, feed, sinceMs, lang) {
+  const w = frame.width, half = Math.floor(w / 2);
+  const home = feed.home || {}, guest = feed.guest || {};
+  bigText(frame, home.short || '', 1, 3, readable(home.color));
+  bigText(frame, guest.short || '', w - 1 - bigWidth(guest.short || ''), 3, readable(guest.color));
+  for (let i = 0; i < Math.min(home.red_cards || 0, 3); i++) for (let y = 16; y < 20; y++) frame.set(2 + i * 3, y, COLORS.red);
+  for (let i = 0; i < Math.min(guest.red_cards || 0, 3); i++) for (let y = 16; y < 20; y++) frame.set(w - 3 - i * 3, y, COLORS.red);
+  // Shot clock: doubled red digits between the names; tenths only where they fit (128 wide).
+  const shot = shotShown(feed, sinceMs, w >= 128);
+  if (shot && shot.on) bigText(frame, shot.text, Math.trunc((w - bigWidth(shot.text)) / 2), 3, COLORS.red);
+  if (feed.possession === 'home') frame.text('<', half - 6, 15, COLORS.text);
+  if (feed.possession === 'away') frame.text('>', half + 2, 15, COLORS.text);
+  const hs = home.score || 0, gs = guest.score || 0;
+  const narrow = hs >= 100 || gs >= 100, single = hs < 10 && gs < 10;
+  const sx = single ? 3 : 2, sy = single ? 4 : 3, top = single ? 17 : 20;
+  const score = (value, left) => {
+    const digits = String(value), cols = narrow ? 4 : 5, digitWidth = cols * sx, gap = 2;
+    const width = digits.length * digitWidth + (digits.length - 1) * gap;
+    let x = left ? half - 4 - width : half + 4;
+    for (const ch of digits) {
+      const rows = (narrow ? NARROW : CLOCK)[ch];
+      rows.forEach((bits, row) => {
+        for (let col = 0; col < cols; col++) {
+          if (!(bits & (1 << (cols - 1 - col)))) continue;
+          for (let dy = 0; dy < sy; dy++) for (let dx = 0; dx < sx; dx++) frame.set(x + col * sx + dx, top + row * sy + dy, COLORS.score);
+        }
+      });
+      x += digitWidth + gap;
+    }
+  };
+  score(hs, true); score(gs, false);
+  for (let dot = 0; dot < 2; dot++) for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) frame.set(half - 1 + dx, top + 7 + dot * 9 + dy, COLORS.score);
+  const finished = feed.phase === 'finished', clock = feed.clock || {};
+  if (clock.visible) {
+    let ms = clock.ms;
+    if (clock.running) ms = clock.direction === 'down' ? Math.max(0, ms - sinceMs) : ms + sinceMs;
+    const value = clockText(ms, clock.direction === 'down');
+    bigText(frame, value, Math.trunc((w - bigWidth(value)) / 2), 52, clock.running ? COLORS.running : COLORS.stopped);
+  } else if (finished) {
+    const word = lang === 'de' ? 'ENDE' : 'FINAL';
+    bigText(frame, word, Math.trunc((w - bigWidth(word)) / 2), 50, COLORS.stopped);
+  }
+  if (feed.period && !finished) frame.text(feed.period, 1, 46, COLORS.dim);
+  if (home.fouls != null && guest.fouls != null) {
+    const fouls = `${home.fouls}-${guest.fouls}`;
+    frame.text(fouls, w - 1 - textWidth(fouls), 46, COLORS.dim);
+  }
+  if (feed.identify && Math.floor(sinceMs / 400) % 2 === 0) {
+    for (let x = 0; x < w; x++) { frame.set(x, 0, COLORS.text); frame.set(x, 63, COLORS.text); }
+    for (let y = 0; y < 64; y++) { frame.set(0, y, COLORS.text); frame.set(w - 1, y, COLORS.text); }
+  }
+}
+
 /** The panel image for a compact-feed message at local time `now` (ms since it arrived).
  * width/height: the panel; only a table message uses more than 64 × 32. */
 export function render(feed, sinceMs = 0, {lang = 'de', width = WIDTH, height = HEIGHT} = {}) {
   if (feed && feed.mode === 'game' && feed.msg?.kind === 'table' && sinceMs < (feed.msg.ms ?? 0)) {
     const frame = new Frame(width, height);
     renderTable(frame, feed.msg, sinceMs);
+    return frame;
+  }
+  if (feed && feed.mode === 'game' && height === 64 && width >= 64 && !(feed.msg && sinceMs < (feed.msg.ms ?? 0))) {
+    const frame = new Frame(width, height);
+    renderTall(frame, feed, sinceMs, lang);
     return frame;
   }
   const frame = new Frame();
@@ -170,8 +263,17 @@ export function render(feed, sinceMs = 0, {lang = 'de', width = WIDTH, height = 
   frame.text(guestShort, gx, 1, guestColor);
   for (let i = 0; i < Math.min(home.red_cards || 0, 3); i++) frame.glyph([1, 1, 1], 1, 2 + hw + i * 2, 2, COLORS.red);
   for (let i = 0; i < Math.min(guest.red_cards || 0, 3); i++) frame.glyph([1, 1, 1], 1, gx - 3 - i * 2, 2, COLORS.red);
-  if (feed.possession === 'home') frame.text('<', 30, 1, COLORS.text);
-  if (feed.possession === 'away') frame.text('>', 31, 1, COLORS.text);
+  // Shot clock (basketball): red 5×7 digits top centre; the possession arrows
+  // move beside it.
+  const shot = shotShown(feed, sinceMs);
+  if (shot) {
+    const left = drawClock(frame, shot.text, 0, COLORS.red, shot.on);
+    if (feed.possession === 'home') frame.text('<', left - 5, 1, COLORS.text);
+    if (feed.possession === 'away') frame.text('>', left + shot.width + 2, 1, COLORS.text);
+  } else {
+    if (feed.possession === 'home') frame.text('<', 30, 1, COLORS.text);
+    if (feed.possession === 'away') frame.text('>', 31, 1, COLORS.text);
+  }
   // Middle: the score, colon at x 31–32.
   const narrow = (home.score || 0) >= 100 || (guest.score || 0) >= 100;
   drawScore(frame, home.score || 0, narrow ? 29 : 28, null, narrow);
