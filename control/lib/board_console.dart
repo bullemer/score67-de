@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'clock_stepper.dart';
@@ -91,8 +94,13 @@ class BoardConsoleState extends State<BoardConsole> {
     });
   }
 
+  /// Shot clock reset and correction: only while a period is played and its
+  /// time has not run out (the server refuses them otherwise).
+  bool get shotEditable =>
+      ShotClock.of(s) != null && c.canTap && clockPhase(s) && !c.periodOver;
+
   void openShot() {
-    if (ShotClock.of(s) == null || !c.canTap) return;
+    if (!shotEditable) return;
     setState(() {
       clockDelta = null;
       shotDelta = shotDelta == null ? 0 : null;
@@ -211,9 +219,6 @@ class BoardConsoleState extends State<BoardConsole> {
 
   Widget display() {
     final shown = shotShown;
-    final shotValue = shot == null
-        ? ''
-        : '${ShotClock.shownSeconds(shot!.remainingAt(widget.now()))}';
     return Container(
       color: black,
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
@@ -262,8 +267,17 @@ class BoardConsoleState extends State<BoardConsole> {
                 child: shown
                     ? GestureDetector(
                         key: const ValueKey('board-shot'),
-                        onTap: c.canTap ? openShot : null,
-                        child: digits(shotValue, red, size: 64),
+                        onTap: shotEditable ? openShot : null,
+                        child: ShotDigits(
+                          shot: shot!,
+                          now: widget.now,
+                          builder: (text) => digits(
+                            text,
+                            red,
+                            key: const ValueKey('board-shot-digits'),
+                            size: 64,
+                          ),
+                        ),
                       )
                     : const SizedBox(height: 64),
               ),
@@ -406,11 +420,32 @@ class BoardConsoleState extends State<BoardConsole> {
         : null,
   );
 
-  Widget controls() {
+  /// Kurz / Lang / Horn: sounds a buzzer on this phone.
+  Widget buzzerRow() => Row(
+    children: [
+      for (final (sound, label) in [
+        (BuzzerSound.short, t('buzzer.short')),
+        (BuzzerSound.long, t('buzzer.long')),
+        (BuzzerSound.horn, t('buzzer.horn')),
+      ])
+        Expanded(
+          child: button(
+            label,
+            key: ValueKey('board-buzzer-${sound.name}'),
+            color: const Color(0xff7e22ce),
+            height: 52,
+            fontSize: 18,
+            onPressed: () => widget.onBuzzer(sound),
+          ),
+        ),
+    ],
+  );
+
+  Widget controls({bool buzzers = true}) {
     final sc = shot;
     final startEnabled = c.canToggleClock && !c.running;
     final pauseEnabled = c.canToggleClock && c.running;
-    final shotEnabled = sc != null && c.canTap && clockPhase(s);
+    final shotEnabled = sc != null && shotEditable;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -533,32 +568,13 @@ class BoardConsoleState extends State<BoardConsole> {
               ),
           ],
         ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            for (final (sound, label) in [
-              (BuzzerSound.short, t('buzzer.short')),
-              (BuzzerSound.long, t('buzzer.long')),
-              (BuzzerSound.horn, t('buzzer.horn')),
-            ])
-              Expanded(
-                child: button(
-                  label,
-                  key: ValueKey('board-buzzer-${sound.name}'),
-                  color: const Color(0xff7e22ce),
-                  height: 52,
-                  fontSize: 18,
-                  onPressed: () => widget.onBuzzer(sound),
-                ),
-              ),
-          ],
-        ),
+        if (buzzers) ...[const SizedBox(height: 6), buzzerRow()],
       ],
     );
   }
 
   /// The game clock stepper, the shot clock stepper, or the buttons.
-  Widget controlArea() {
+  Widget controlArea({bool buzzers = true, bool tabs = true}) {
     final edit = c.clockEdit;
     if (clockDelta != null && edit != null) {
       return SizedBox(
@@ -664,7 +680,10 @@ class BoardConsoleState extends State<BoardConsole> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: [controls(), const SizedBox(height: 8), moreTabs()],
+      children: [
+        controls(buzzers: buzzers),
+        if (tabs) ...[const SizedBox(height: 8), moreTabs()],
+      ],
     );
   }
 
@@ -674,25 +693,73 @@ class BoardConsoleState extends State<BoardConsole> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final (i, (label, _)) in c.tabs.indexed)
-            ChoiceChip(
-              key: ValueKey('board-tab-$i'),
-              label: Text(label),
-              selected: tab == i,
-              onSelected: (_) => setState(() => tab = tab == i ? null : i),
-            ),
-        ],
-      ),
-      if (tab != null && tab! < c.tabs.length)
+      tabChips(),
+      if (tabOpen)
         Padding(
           padding: const EdgeInsets.only(top: 6),
           child: SizedBox(height: 560, child: c.tabs[tab!].$2),
         ),
     ],
+  );
+
+  bool get tabOpen => tab != null && tab! < c.tabs.length;
+
+  Widget tabChips() => Wrap(
+    spacing: 6,
+    runSpacing: 6,
+    children: [
+      for (final (i, (label, _)) in c.tabs.indexed)
+        ChoiceChip(
+          key: ValueKey('board-tab-$i'),
+          label: Text(label),
+          selected: tab == i,
+          onSelected: (_) => setState(() => tab = tab == i ? null : i),
+        ),
+    ],
+  );
+
+  /// Landscape, left half: the display scaled into the height that is left
+  /// after the buzzers and the tab chips (bigger on tablets, a little smaller
+  /// on small phones), or the opened tab in its place.
+  Widget landscapeDisplay(BoxConstraints box) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: tabOpen
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    topBar(),
+                    Expanded(child: c.tabs[tab!].$2),
+                  ],
+                )
+              : LayoutBuilder(
+                  builder: (context, area) => FittedBox(
+                    key: const ValueKey('board-display-fit'),
+                    child: SizedBox(
+                      // The display is about 290 px high whatever its width:
+                      // a narrower box scaled up fills a tall area (tablet),
+                      // the full width scaled down fits a low one (phone).
+                      width: (area.maxWidth * 290 / math.max(area.maxHeight, 1))
+                          .clamp(math.min(300.0, area.maxWidth), area.maxWidth),
+                      child: display(),
+                    ),
+                  ),
+                ),
+        ),
+        if (!tabOpen)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: buzzerRow(),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+          child: tabChips(),
+        ),
+      ],
+    ),
   );
 
   @override
@@ -705,12 +772,16 @@ class BoardConsoleState extends State<BoardConsole> {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(child: SingleChildScrollView(child: display())),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, half) => landscapeDisplay(half),
+                  ),
+                ),
                 Expanded(
                   child: SingleChildScrollView(
                     key: const ValueKey('board-controls'),
                     padding: const EdgeInsets.all(4),
-                    child: controlArea(),
+                    child: controlArea(buzzers: false, tabs: false),
                   ),
                 ),
               ],
@@ -730,4 +801,47 @@ class BoardConsoleState extends State<BoardConsole> {
       ),
     ),
   );
+}
+
+/// The shot clock digits. The console repaints every 200 ms; in the last
+/// seconds of a running shot clock this widget alone repaints every 100 ms so
+/// the tenths count down smoothly.
+class ShotDigits extends StatefulWidget {
+  final ShotClock shot;
+  final int Function() now;
+  final Widget Function(String text) builder;
+  const ShotDigits({
+    super.key,
+    required this.shot,
+    required this.now,
+    required this.builder,
+  });
+
+  @override
+  State<ShotDigits> createState() => _ShotDigitsState();
+}
+
+class _ShotDigitsState extends State<ShotDigits> {
+  Timer? timer;
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final left = widget.shot.remainingAt(widget.now());
+    final fast = widget.shot.running && left > 0 && left < 5500;
+    if (fast && timer == null) {
+      timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!fast && timer != null) {
+      timer!.cancel();
+      timer = null;
+    }
+    return widget.builder(ShotClock.shownText(left));
+  }
 }
