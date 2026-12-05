@@ -2887,6 +2887,18 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         return page(request, "tournament.html", {"slug": slug, "page": "tournament", "og": og}, language=language,
                     index=False, title=f"{t.name} · Score67")
 
+    @app.get("/manifest.webmanifest")
+    def web_manifest(start: str = "/dashboard"):
+        """Home-screen install: the icon opens the page it was added from (a
+        board's controller, My scoreboards, a tournament) without browser bars."""
+        start_url = start if re.fullmatch(r"/(?:dashboard|new|settings|login|tournament/new|s/[a-z0-9]{1,10}/(?:control|tournament))(?:\?lang=(?:de|en))?", start) else "/dashboard"
+        body = {"name": "Score67", "short_name": "Score67", "id": start_url, "start_url": start_url, "scope": "/",
+                "display": "standalone", "background_color": "#0b1018", "theme_color": "#0b1018",
+                "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                          {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                          {"src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]}
+        return Response(json.dumps(body), media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
+
     @app.get("/tournament/new")
     @app.get("/s/{slug}/tournament")
     @app.get("/new")
