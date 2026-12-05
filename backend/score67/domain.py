@@ -90,7 +90,7 @@ class RuleError(Exception):
     pass
 
 
-def initial_state(period_count=None, period_length_min=None, sport="football", lineup_size=None, tennis_category="women", tennis_best_of=3, tennis_mode="detailed", tennis_final_tiebreak=7, tennis_deciding="set", variant=None):
+def initial_state(period_count=None, period_length_min=None, sport="football", lineup_size=None, tennis_category="women", tennis_best_of=3, tennis_mode="detailed", tennis_final_tiebreak=7, tennis_deciding="set", variant=None, shot_clock=None):
     basketball = sport == "basketball"
     three = basketball and variant == "3x3"
     if variant not in (None, *VARIANTS) or (variant == "3x3" and not basketball):
@@ -109,6 +109,8 @@ def initial_state(period_count=None, period_length_min=None, sport="football", l
     }
     if three:
         result["variant"] = "3x3"
+    if shot_clock is not None and basketball:
+        result["shot_clock"] = shot_clock_state(shot_clock, three)
 
     if sport == "tennis":
         if tennis_category not in ("women", "men") or tennis_best_of not in (3, 5) or tennis_mode not in ("simple", "detailed") or tennis_final_tiebreak not in (7, 10) or tennis_deciding not in ("set", "match_tiebreak"):
@@ -160,7 +162,59 @@ def elapsed(state, now_ms):
 def normalize_clock(state, now_ms):
     c = state["clock"]
     if state["sport"] == "basketball" and elapsed(state, now_ms) >= period_ms(state):
+        if c["running"] and state.get("shot_clock"):
+            # The period ran out before now: the shot clock stopped with it.
+            shot_pause(state, c["started_at"] + period_ms(state) - c["elapsed_ms"])
         c.update(elapsed_ms=period_ms(state), running=False, started_at=None)
+
+
+SHOT_DEFAULTS = {"5x5": (24, 14), "3x3": (12, 12)}
+
+
+def shot_clock_state(config, three=False):
+    """A fresh shot clock from a create request's {enabled, full_s?, short_s?}:
+    stopped and full. 3x3 plays 12 s (and 12 s after a reset)."""
+    if not isinstance(config, dict) or set(config) - {"enabled", "full_s", "short_s"}:
+        raise RuleError("invalid_value")
+    full, short = SHOT_DEFAULTS["3x3" if three else "5x5"]
+    full = integer(config.get("full_s", full), 1, 99)
+    short = integer(config.get("short_s", min(short, full)), 1, 99)
+    return {"enabled": boolean(config.get("enabled", True)), "full_s": full, "short_s": short,
+            "remaining_ms": full * 1000, "running": False, "started_at": None}
+
+
+def shot_remaining(state, now_ms):
+    """Milliseconds left on the shot clock at now_ms (0 when it ran out)."""
+    sc = state.get("shot_clock") or {}
+    if not sc:
+        return 0
+    left = sc["remaining_ms"] - (max(0, now_ms - sc["started_at"]) if sc["running"] and sc["started_at"] is not None else 0)
+    return max(0, round(left))
+
+
+def shot_pause(state, at_ms):
+    sc = state.get("shot_clock")
+    if sc:
+        sc.update(remaining_ms=shot_remaining(state, at_ms), running=False, started_at=None)
+
+
+def shot_run(state, now_ms):
+    """Runs the shot clock with the game clock (not when it already ran out)."""
+    sc = state.get("shot_clock")
+    if sc and sc["enabled"]:
+        left = shot_remaining(state, now_ms)
+        sc.update(remaining_ms=left, running=left > 0, started_at=now_ms if left > 0 else None)
+
+
+def shot_visible(state, now_ms):
+    """Show the shot clock? Only switched on, during a period, and while the
+    game clock has at least as much time left (FIBA: switched off after that)."""
+    sc = state.get("shot_clock")
+    if not sc or not sc.get("enabled") or state.get("sport") != "basketball" or state.get("phase") != "period_running":
+        return False
+    if not state["clock"]["enabled"]:
+        return True
+    return period_ms(state) - elapsed(state, now_ms) >= shot_remaining(state, now_ms)
 
 
 def number(value, low, high):
@@ -403,6 +457,8 @@ def apply(state, action, data, now_ms):
             raise RuleError("invalid_transition")
         s.update(phase="period_running", period=s["period"] + 1)
         c.update(elapsed_ms=0, running=c["enabled"] and not basketball, started_at=now_ms if c["enabled"] and not basketball else None)
+        if s.get("shot_clock"):
+            s["shot_clock"].update(remaining_ms=s["shot_clock"]["full_s"] * 1000, running=False, started_at=None)
         event["period"] = s["period"]
         event["clock_ms"] = 0 if c["enabled"] else None
         event["period_duration_ms"] = period_ms(s)
@@ -431,6 +487,7 @@ def apply(state, action, data, now_ms):
         if action == "game_end" and phase == "finished":
             raise RuleError("invalid_transition")
         c.update(elapsed_ms=round(elapsed(s, now_ms)), running=False, started_at=None)
+        shot_pause(s, now_ms)
         s["phase"] = "finished" if action == "game_end" else "break"
     elif action == "shootout_start":
         if s["sport"] != "football" or phase != "break" or s["period"] not in (s["period_count"], s["period_count"] + 2):
@@ -470,12 +527,45 @@ def apply(state, action, data, now_ms):
             # The football clock runs on past the period length (added time).
             running = action == "clock_start" and (not basketball or value < period_ms(s))
             c.update(elapsed_ms=value, running=running, started_at=now_ms if running else None)
+            if running:
+                shot_run(s, now_ms)
+            else:
+                shot_pause(s, now_ms)
     elif action == "clock_adjust":
         if not c["enabled"]:
             raise RuleError("clock_disabled")
         seconds = number(data.get("seconds"), -3600, 3600)
         c.update(elapsed_ms=max(0, round(elapsed(s, now_ms) + seconds * 1000 * (-1 if basketball else 1))),
                  started_at=now_ms if c["running"] else None)
+    elif action in ("shot_reset", "shot_adjust", "shot_clock"):
+        sc = s.get("shot_clock")
+        if not basketball or phase == "finished" or (action != "shot_clock" and not (sc and sc["enabled"])):
+            raise RuleError("invalid_transition")
+        if action == "shot_clock":
+            if set(data) - {"enabled", "full_s", "short_s"}:
+                raise RuleError("invalid_value")
+            if sc is None:
+                sc = s["shot_clock"] = shot_clock_state({"enabled": False}, variant(s) == "3x3")
+            full = integer(data.get("full_s", sc["full_s"]), 1, 99)
+            short = integer(data.get("short_s", sc["short_s"]), 1, 99)
+            enabled = boolean(data.get("enabled", sc["enabled"]))
+            left = shot_remaining(s, now_ms)
+            if not sc["enabled"] and enabled:
+                left = full * 1000   # switched on: starts full
+            sc.update(enabled=enabled, full_s=full, short_s=short, remaining_ms=min(left, full * 1000),
+                      running=False, started_at=None)
+            if enabled and c["running"]:
+                shot_run(s, now_ms)
+            event.update(enabled=enabled, full_s=full, short_s=short)
+        else:
+            if action == "shot_reset":
+                left = integer(data.get("seconds"), 1, 99) * 1000
+            else:
+                seconds = integer(data.get("seconds"), -99, 99)
+                left = min(99000, max(0, shot_remaining(s, now_ms) + seconds * 1000))
+            event["seconds"] = data["seconds"]
+            runs = c["running"] and left > 0
+            sc.update(remaining_ms=left, running=runs, started_at=now_ms if runs else None)
     elif action == "settings":
         if s["sport"] == "tennis":
             if set(data) - {"tennis_category", "tennis_best_of", "tennis_mode", "tennis_final_tiebreak", "tennis_deciding", "home", "away"}:

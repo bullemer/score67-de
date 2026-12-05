@@ -283,7 +283,6 @@
   "console.penalty_missed": "Missed",
   "console.free_kick": "FREE KICK",
   "console.free_kick_short": "Free kick",
-  "console.clock_correct": "Correct the clock",
   "foul": "Foul",
   "foul_correction": "Foul removed",
   "free_kick": "Free kick",
@@ -979,5 +978,12 @@
   "ball.ft_miss": "FT MISS",
   "ball.flow_miss1": "1-pt miss",
   "one_missed": "1-pointer missed",
-  "console.1pt": "1 POINT"
+  "console.1pt": "1 POINT",
+  "clock.apply": "Apply",
+  "clock.set_football": "Set clock",
+  "buzzer.sound_on": "🔔 Sound on (buzzer)",
+  "buzzer.sound_off": "🔕 Sound off",
+  "shot_reset": "Shot clock reset",
+  "shot_adjust": "Shot clock adjusted",
+  "shot_clock": "Shot clock set"
 }

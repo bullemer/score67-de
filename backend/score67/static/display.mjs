@@ -1,4 +1,5 @@
-import {translations, preferredLanguage, saveLanguage, clockText, periodLabel, eventTime, DelayedStates} from './common.mjs';
+import {translations, preferredLanguage, saveLanguage, clockText, periodLabel, eventTime, DelayedStates, shotMs, shotText, gameLeftMs} from './common.mjs';
+import {unlock, buzz} from './buzzer.mjs';
 const overlay = document.body.classList.contains('overlay');
 const params = new URLSearchParams(location.search);
 const slug = document.body.dataset.slug;
@@ -271,7 +272,15 @@ function render() {
     }));
     if (tickerView === 'extended') renderDetails();
   }
-  el('clock').textContent = clockText(state, serverAt + performance.now() - receivedAt - delayFor(state));
+  const shown = serverAt + performance.now() - receivedAt - delayFor(state);
+  el('clock').textContent = clockText(state, shown);
+  const shot = shotMs(state, shown);
+  el('shot').hidden = shot === null;
+  if (shot !== null) {
+    el('shot').textContent = shotText(shot);
+    el('shot').classList.toggle('low', shot < 5000);
+  }
+  sounds(state, shot, gameLeftMs(state, shown));
   el('period').textContent = periodLabel(state, words);
   el('phase').textContent = words[state.phase === 'break' && state.period_count === 2 ? 'halftime' : state.sport === 'basketball' && state.phase === 'pre_game' ? 'basketball.ready' : state.phase] || '';
   if (el('connection')) el('connection').textContent = words[online ? 'connected' : 'offline'];
@@ -286,6 +295,28 @@ function render() {
     // Long scores (100+) get a smaller size so both always fit.
     el('scoreboard').dataset.digits = String(Math.max(String(state.home.score).length, String(state.away.score).length));
   }
+}
+// Buzzer (spectator / big screen only, after a click): when the shot clock
+// runs out and when a basketball period ends, once per moment.
+let soundOn = false, lastShot = null, lastGame = null, lastPhase = null, lastBuzz = 0;
+function setSound(on) {
+  soundOn = on;
+  if (on) unlock();
+  const button = el('sound-toggle');
+  if (!button) return;
+  button.setAttribute('aria-pressed', String(on));
+  button.dataset.i18n = on ? 'buzzer.sound_on' : 'buzzer.sound_off';
+  button.textContent = words[on ? 'buzzer.sound_on' : 'buzzer.sound_off'] || (on ? '🔔' : '🔕');
+}
+if (!overlay && el('sound-toggle')) el('sound-toggle').onclick = () => setSound(!soundOn);
+function sounds(s, shot, game) {
+  const now = performance.now();
+  const ring = seconds => { if (soundOn && now - lastBuzz > 1500 && buzz(seconds)) lastBuzz = now; };
+  const same = lastPhase !== null && s.match_id === lastPhase.match;
+  // The end of the period wins over a shot clock running out at the same moment.
+  if (same && ((lastGame > 0 && game === 0) || (lastPhase.phase === 'period_running' && s.phase !== 'period_running' && s.sport === 'basketball'))) ring(1.6);
+  if (same && lastShot > 0 && shot === 0) ring(0.8);
+  lastShot = shot; lastGame = game; lastPhase = {match: s.match_id, phase: s.phase};
 }
 setInterval(render, 100);
 async function poll() {
