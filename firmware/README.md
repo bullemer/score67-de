@@ -98,6 +98,10 @@ by Enter, and wait for the board to restart. `panel32` selects 64×32 and
 
 ## Arcade over BLE (Breakout, Shooter)
 
+During a running game (kick-off to final whistle) a connecting pad or phone does
+not take the scoreboard off the panel; pad buttons open the games again only
+before kick-off or after the end (BLE has no pairing, anyone nearby can connect).
+
 The board advertises the BLE game automatically as **Score67 BLE Test**.
 Connect a pad: the BLE Joystick Pro app, or `/static/breakout.html` on
 score67.de in a browser with Web Bluetooth (HTTPS, Chrome/Edge/Android). The

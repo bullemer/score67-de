@@ -153,6 +153,16 @@ uint32_t bothSince = 0;
 int testPattern = 0;          // serial t1..t8: panel test instead of the feed (t0 = back)
 bool otaTrial = false;
 
+// The release that was just tried did not start: remember it, so the server's
+// offer of the same version is skipped (net.cpp checkUpdate) instead of looping.
+void otaReject(Preferences &p) {
+  String version = p.getString("version", "");
+  if (!version.length()) return;
+  Preferences bad;
+  if (bad.begin("s67-ota-bad", false)) { bad.putString("version", version); bad.end(); }
+  Serial.printf("[ota] %s rolled back, not offered again\n", version.c_str());
+}
+
 void otaBootCheck() {
   Preferences p;
   if (!p.begin("s67-ota", false)) return;
@@ -165,10 +175,14 @@ void otaBootCheck() {
       const esp_partition_t *old = nullptr;
       esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, nullptr);
       while (it) { const esp_partition_t *candidate = esp_partition_get(it); if (candidate->address == previous) { old = candidate; esp_partition_iterator_release(it); break; } it = esp_partition_next(it); }
-      if (old && esp_ota_set_boot_partition(old) == ESP_OK) { p.clear(); p.end(); ESP.restart(); }
+      if (old && esp_ota_set_boot_partition(old) == ESP_OK) { otaReject(p); p.clear(); p.end(); ESP.restart(); }
     }
     otaTrial = true;
-  } else if (target) p.clear();
+  } else if (target) {
+    // Installed, but the old image is running (the bootloader rolled back).
+    otaReject(p);
+    p.clear();
+  }
   p.end();
 }
 
@@ -220,7 +234,7 @@ void onFeed(const Feed &f) {
   feed = f;
   received = millis();
   if (otaTrial) { Preferences p; if (p.begin("s67-ota", false)) { p.clear(); p.end(); otaTrial = false; } }
-  if (first || f.identify) Serial.printf("[feed] mode %s seq %ld\n", f.mode, f.seq);
+  if (first || f.identify) Serial.printf("[feed] mode %s seq %lld\n", f.mode, (long long)f.seq);
 }
 
 // 3x5 text centred on a row (status screens).
@@ -244,8 +258,10 @@ void statusScreen(const NetStatus &st, uint32_t now) {
   if (st.state == NetState::PORTAL) {
     // Setup: connect the phone to this hotspot; the page opens by itself.
     centred(st.wifiFailed ? "WLAN FEHLER" : "HOTSPOT", 10, st.wifiFailed ? COLOR_RED : COLOR_TEXT);
-    centred(st.apName, 18, COLOR_SCORE);
-    centred(st.apIp, 26, COLOR_DIM);
+    centred(st.apName, 18, COLOR_DIM);
+    char pass[16];
+    snprintf(pass, sizeof pass, "PW %s", st.apPass);
+    centred(pass, 26, COLOR_SCORE);
   } else if (st.state == NetState::WIFI_CONNECTING) {
     snprintf(line, sizeof line, "WLAN%s", dots);
     centred(line, 13, COLOR_TEXT);
@@ -371,8 +387,8 @@ void loop() {
     char ch = Serial.read();
     if (ch == '\n' || ch == '\r') {
       const NetStatus &st = net.status();
-      if (line == "?") Serial.printf("state %d wifi %s rssi %d id %s token %d feed %s code %s heap %u\n", (int)st.state, st.ssid, st.rssi,
-                                     st.displayId, st.haveToken, feed.valid ? feed.mode : "-", feed.code, ESP.getFreeHeap());
+      if (line == "?") Serial.printf("state %d wifi %s rssi %d id %s token %d feed %s code %s hotspot %s/%s heap %u\n", (int)st.state, st.ssid, st.rssi,
+                                     st.displayId, st.haveToken, feed.valid ? feed.mode : "-", feed.code, st.apName, st.apPass, ESP.getFreeHeap());
       else if (line == "c") showCodeUntil = now + 10000;
       else if (line == "fps") {   // panel refresh rate (below ~200 Hz cameras and eyes see flicker)
         panel->getFrameCount();
@@ -456,12 +472,18 @@ void loop() {
   if (testPattern) { drawTest(now); present(); return; }
   static bool gameWasConnected = false;
   bool gameConnected = BleTest::connected();
-  if (gameConnected && !gameWasConnected) { arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeParked = false; }
+  // While a game is running (kick-off to final whistle) the scoreboard stays:
+  // anyone near the panel can connect a pad or phone over BLE, and it must not
+  // take the score off the screen. Before kick-off and after the end the pads work.
+  const bool liveGame = feed.valid && !strcmp(feed.mode, "game") && strcmp(feed.phase, "pre_game") &&
+                        strcmp(feed.phase, "finished") && strcmp(feed.phase, "no_match");
+  if (gameConnected && !gameWasConnected) { arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeParked = liveGame; }
   gameWasConnected = gameConnected;
+  if (liveGame && gameConnected && !arcadeParked) { arcadeParked = true; arcadeHintUntil = 0; }
   if (gameConnected && arcadeParked) {
-    // Scoreboard on, pads still connected: any pad button opens the games again.
+    // Scoreboard on, pads still connected: any pad button opens the games again (not during a game).
     char command = BleTest::takeCommand();
-    if (command) { arcadeParked = false; arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeHintUntil = 0; }
+    if (command && !liveGame) { arcadeParked = false; arcadeScreen = ArcadeScreen::MENU; arcadeSelection = 0; arcadeHintUntil = 0; }
   }
   if (gameConnected && !arcadeParked) {
     char command = BleTest::takeCommand();
@@ -509,13 +531,18 @@ void loop() {
     present(); return;
   }
   if (st.state == NetState::PORTAL) {
-    centred(Intro::text(), panelHeight > 32 ? 15 : 3, Intro::color(), now);
-    centred(st.wifiFailed ? "WLAN FEHLER" : "CONNECT WIFI", panelHeight > 32 ? 35 : 14, st.wifiFailed ? COLOR_RED : COLOR_TEXT);
-    centred(st.apName, panelHeight > 32 ? 45 : 24, COLOR_DIM);
+    // Hotspot name and its password: the phone joins with what the panel shows.
+    char pass[16];
+    snprintf(pass, sizeof pass, "PW %s", st.apPass);
+    const bool tall = panelHeight > 32;
+    centred(Intro::text(), tall ? 15 : 1, Intro::color(), now);
+    centred(st.wifiFailed ? "WLAN FEHLER" : "CONNECT WIFI", tall ? 30 : 9, st.wifiFailed ? COLOR_RED : COLOR_TEXT);
+    centred(st.apName, tall ? 40 : 17, COLOR_DIM);
+    centred(pass, tall ? 50 : 25, COLOR_SCORE);
   }
   else if (!feed.valid) statusScreen(st, now);
   else if (now < showCodeUntil) codeScreen();
-  else if (st.state != NetState::ONLINE || !strcmp(feed.mode, "idle") || !strcmp(feed.mode, "pairing")) {
+  else if (strcmp(feed.mode, "game")) {
     // Alternate the welcome with the current server-issued takeover code.
     if (st.state == NetState::ONLINE && feed.code[0] && (now / 10000) % 2) codeScreen();
     else if ((now / 5000) % 2) logoScreen();
@@ -524,7 +551,17 @@ void loop() {
       centred(st.state == NetState::ONLINE ? "SCORE67 ONLINE" : "SCORE67 OFFLINE", panelHeight > 32 ? 42 : 22, COLOR_DIM);
     }
   }
-  else if (!bigLogoMessage(now - received)) renderFeed(canvas, feed, now - received);
+  else {
+    // A game stays on screen when the connection drops (red dot below). The
+    // clock stops at the moment the feed stopped: the scorer may have stopped
+    // it, and a clock running on without the server would show a wrong time.
+    static uint32_t offlineSince = 0;
+    if (st.state == NetState::ONLINE) offlineSince = 0;
+    else if (!offlineSince) offlineSince = now;
+    const uint32_t shown = offlineSince ? offlineSince : now;
+    const long since = shown > received ? (long)(shown - received) : 0;
+    if (!bigLogoMessage(since)) renderFeed(canvas, feed, since);
+  }
   // Red dot top right while the server connection is down (the last state stays).
   if (feed.valid && st.state != NetState::ONLINE) canvas.set(panelWidth - 1, 0, COLOR_RED);
   present();

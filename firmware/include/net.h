@@ -13,6 +13,7 @@ struct NetStatus {
   int rssi = 0;
   char apName[20] = "";        // setup hotspot (PORTAL)
   char apIp[16] = "";
+  char apPass[9] = "";         // setup hotspot password (8 digits, shown on the panel)
   int networks = 0;            // stored networks
   char displayId[16] = "";
   bool haveToken = false;
