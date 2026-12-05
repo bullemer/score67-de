@@ -943,6 +943,8 @@
   "tournament.knockout.note": "Weiter kommen: {n} pro Gruppe.",
   "tournament.knockout.impossible": "Mit dieser Gruppenzahl und Teamzahl nicht möglich.",
   "tournament.third_place": "Spiel um Platz 3",
+  "tournament.knockout.edit_note": "Das Finale und das Spiel um Platz 3 lassen sich hinzufügen oder ändern, bis das erste K.-o.-Spiel beginnt. Die Spiele kommen ans Ende des Spielplans.",
+  "tournament.knockout.started": "Die K.-o.-Runde hat begonnen und bleibt so.",
   "tournament.stage.qf": "Viertelfinale",
   "tournament.stage.sf": "Halbfinale",
   "tournament.stage.third": "Spiel um Platz 3",
@@ -966,5 +968,6 @@
   "error.group_too_small": "Jede Gruppe braucht mindestens 2 Teams (bei nur einer Gruppe 3).",
   "final.end": "Spiel beenden",
   "final.winner": "Sieger: {name}",
-  "final.draw": "Unentschieden"
+  "final.draw": "Unentschieden",
+  "error.knockout_started": "Die K.-o.-Runde hat schon begonnen."
 }

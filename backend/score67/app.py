@@ -316,6 +316,9 @@ class TournamentUpdate(StrictModel):
     starts_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     break_minutes: int | None = Field(default=None, ge=0, le=60)
     order: list[str] | None = Field(default=None, max_length=120)   # match ids in the new order
+    # The knockout round, as on the create page: added, changed or removed until it has started.
+    knockout: Literal[0, 2, 4, 8] | None = None
+    third_place: bool | None = None
 
 
 class TournamentResult(StrictModel):
@@ -1776,6 +1779,47 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             if m and m.state.get("phase") == "pre_game":
                 m.scheduled_at = g["scheduled_at"]
 
+    def append_knockout(db, b, t, plan, now):
+        """Adds the knockout games of plan (tournament.knockout_plan) after the
+        other games, each with its own game showing where its teams come from."""
+        first = len(t.games)
+        t.games = [*t.games, *({"match_id": str(uuid4()), "home": None, "away": None, "result": None, "scheduled_at": 0,
+                                "stage": ko["stage"], "number": ko["number"], "ko": i, "slots": ko["slots"]}
+                               for i, ko in enumerate(plan))]
+        retime(t)
+        for g in t.games[first:]:
+            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport)
+            for i, side in enumerate(("home", "away")):
+                s[side].update(**placeholder(t, g["slots"][i], b.language))
+            db.add(Match(id=g["match_id"], slug=t.slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
+
+    def change_knockout(db, b, t, knockout, third):
+        """Adds, changes or removes the knockout round of a running tournament.
+        Possible until the first knockout game has started (or got a result)."""
+        third = bool(third and knockout)
+        if (knockout, third) == (t.settings.get("knockout", 0), bool(t.settings.get("third_place"))):
+            return
+        groups = t.settings.get("groups", 1)
+        sizes = [sum(1 for team in t.teams if team.get("group", 0) == g) for g in range(groups)]
+        problem = tournament.knockout_error(groups, sizes, knockout, third)
+        if problem:
+            raise HTTPException(422, problem)
+        lives = tournament_lives(db, b, t)
+        old = [g for g in t.games if g.get("stage", "group") != "group"]
+        if any(tournament.locked(g, lives.get(g["match_id"])) for g in old):
+            raise HTTPException(409, "knockout_started")
+        now = time.time()
+        for g in old:
+            m = db.get(Match, g["match_id"])
+            if m and not m.deleted_at:
+                m.deleted_at = now
+                m.revision += 1
+            if b.active_match == g["match_id"]:
+                b.active_match = None
+        t.games = [g for g in t.games if g.get("stage", "group") == "group"]
+        t.settings = {**t.settings, "knockout": knockout, "third_place": third}
+        append_knockout(db, b, t, tournament.knockout_plan(groups, knockout, third), now)
+
     @app.post("/api/tournaments", status_code=201)
     def create_tournament(body: CreateTournament, request: Request, response: Response):
         now = time.time()
@@ -1852,14 +1896,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                               "stage": "group", **({"group": g} if body.groups > 1 else {})})
             t = Tournament(slug=slug, name=name, sport=body.sport, starts_at=starts_at, settings=settings,
                            teams=teams, games=games, created_at=now, updated_at=now)
-            for i, (ko, at) in enumerate(zip(knockout, times[len(plan):])):
-                t.games = [*t.games, {"match_id": str(uuid4()), "home": None, "away": None, "result": None, "scheduled_at": at,
-                                      "stage": ko["stage"], "number": ko["number"], "ko": i, "slots": ko["slots"]}]
-            for g in t.games[len(plan):]:
-                s = initial_state(body.periods, body.minutes, body.sport)
-                for i, side in enumerate(("home", "away")):
-                    s[side].update(**placeholder(t, g["slots"][i], body.language))
-                db.add(Match(id=g["match_id"], slug=slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
+            append_knockout(db, b, t, knockout, now)
             games = t.games
             b.active_match = games[0]["match_id"]
             db.add(t)
@@ -1883,8 +1920,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.put("/api/s/{slug}/tournament")
     def update_tournament(slug: str, body: TournamentUpdate, request: Request):
-        """Rename, move the start, change the break, or put the games in a new order
-        (the planned times follow the order)."""
+        """Rename, move the start, change the break, add or change the knockout
+        round, or put the games in a new order (the planned times follow the order)."""
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
             b = board(db, slug)
@@ -1901,6 +1938,9 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                         for g in t.games):
                     raise HTTPException(409, "finish_first")
                 t.settings = {**t.settings, "archived_at": time.time() if body.archived else None}
+            if body.knockout is not None or body.third_place is not None:
+                change_knockout(db, b, t, t.settings.get("knockout", 0) if body.knockout is None else body.knockout,
+                                t.settings.get("third_place", False) if body.third_place is None else body.third_place)
             if body.order is not None:
                 by_id = {g["match_id"]: g for g in t.games}
                 if sorted(body.order) != sorted(by_id):

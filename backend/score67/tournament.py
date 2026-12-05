@@ -29,6 +29,9 @@ SEEDS = {
     (4, 4): [((0, 1), (1, 1)), ((2, 1), (3, 1))],
     (4, 8): [((0, 1), (1, 2)), ((2, 1), (3, 2)), ((1, 1), (0, 2)), ((3, 1), (2, 2))],
 }
+# Game for third place when the knockout round is only the final: the next two
+# of the table (one group) or both runners-up (two groups).
+THIRD_SEEDS = {1: ((0, 3), (0, 4)), 2: ((0, 2), (1, 2))}
 ROUND = {8: "qf", 4: "sf", 2: "final"}
 STAGE_ORDER = ("group", "qf", "sf", "third", "final")
 
@@ -41,7 +44,7 @@ def knockout_error(groups, sizes, knockout, third):
         return "group_too_small"
     if knockout and ((groups, knockout) not in SEEDS or knockout // groups > min(sizes)):
         return "knockout_format"
-    if third and knockout < 4:
+    if third and (not knockout or knockout == 2 and (groups not in THIRD_SEEDS or groups == 1 and min(sizes) < 4)):
         return "knockout_format"
     return None
 
@@ -51,6 +54,11 @@ def knockout_plan(groups, knockout, third):
     A slot is {"group": g, "rank": r} or {"winner"|"loser": index in this list}."""
     if not knockout:
         return []
+    if knockout == 2 and third:
+        # Only a final: the game for third place is drawn from the tables too.
+        (h3, a3), ((h, a),) = THIRD_SEEDS[groups], SEEDS[(groups, 2)]
+        return [{"stage": "third", "number": 1, "slots": [{"group": h3[0], "rank": h3[1]}, {"group": a3[0], "rank": a3[1]}]},
+                {"stage": "final", "number": 1, "slots": [{"group": h[0], "rank": h[1]}, {"group": a[0], "rank": a[1]}]}]
     plan = [{"stage": ROUND[knockout], "number": i + 1,
              "slots": [{"group": h[0], "rank": h[1]}, {"group": a[0], "rank": a[1]}]}
             for i, (h, a) in enumerate(SEEDS[(groups, knockout)])]
