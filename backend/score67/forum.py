@@ -37,12 +37,15 @@ def texts(language):
     return json.loads((ROOT / f"shared/i18n/{language}.json").read_text())
 
 
+MAX_ID = 2**31 - 1  # integer column: larger ids are not found, not a server error
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
 class ForumWrite(Strict):
-    thread_id: int | None = None
+    thread_id: int | None = Field(default=None, ge=1, le=MAX_ID)
     title: str | None = Field(default=None, max_length=120)
     body: str = Field(min_length=1, max_length=4000)
     name: str = Field(min_length=1, max_length=60)
@@ -88,9 +91,13 @@ def thread_list(db):
     return result[:200]
 
 
+def get_post(db, post_id):
+    return db.get(ForumPost, post_id) if 1 <= post_id <= MAX_ID else None
+
+
 def thread_page(db, thread_id):
     """A published topic with its replies, or None."""
-    post = db.get(ForumPost, thread_id)
+    post = get_post(db, thread_id)
     if not post or post.thread_id is not None or not post.published_at or post.hidden_at:
         return None
     replies = db.scalars(select(ForumPost).where(ForumPost.thread_id == thread_id, *visible())
@@ -112,10 +119,10 @@ def register(app, *, lock, current_account, limited, sign_in):
             return
         key = secrets.token_urlsafe(24)
         with lock, app.state.sessions() as db:
-            post = db.get(ForumPost, post_id)
+            post = get_post(db, post_id)
             post.moderation_hash = digest(key)
             thread = post.thread_id or post.id
-            title = post.title or db.get(ForumPost, thread).title
+            title = post.title or get_post(db, thread).title
             body = (f"{post.author_name} <{post.email}>\n{title}\n\n{post.body}\n\n"
                     f"{origin(request)}/forum/{thread}\n"
                     f"Ausblenden / hide: {origin(request)}/forum/moderate/{post.id}#k={key}\n")
@@ -157,7 +164,7 @@ def register(app, *, lock, current_account, limited, sign_in):
         code = f"{secrets.randbelow(1000000):06d}"
         with lock, app.state.sessions() as db:
             if body.thread_id is not None:
-                parent = db.get(ForumPost, body.thread_id)
+                parent = get_post(db, body.thread_id)
                 if not parent or parent.thread_id is not None or not parent.published_at or parent.hidden_at:
                     raise HTTPException(404, "thread_not_found")
             account = current_account(db, request.cookies)
@@ -202,7 +209,7 @@ def register(app, *, lock, current_account, limited, sign_in):
     async def verify(post_id: int, body: ForumCode, request: Request, response: Response):
         now = time.time()
         with lock, app.state.sessions() as db:
-            post = db.get(ForumPost, post_id)
+            post = get_post(db, post_id)
             if not post or post.published_at or not post.code_hash:
                 raise HTTPException(404, "post_not_found")
             if post.code_attempts >= CODE_ATTEMPTS:
@@ -223,7 +230,7 @@ def register(app, *, lock, current_account, limited, sign_in):
     @app.post("/api/forum/posts/{post_id}/moderate")
     def moderate(post_id: int, body: ForumModeration):
         with lock, app.state.sessions() as db:
-            post = db.get(ForumPost, post_id)
+            post = get_post(db, post_id)
             if not post or not post.moderation_hash or not secrets.compare_digest(post.moderation_hash, digest(body.key)):
                 raise HTTPException(403, "moderation_denied")
             post.hidden_at = time.time() if body.hidden else None
