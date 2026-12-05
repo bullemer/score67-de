@@ -41,7 +41,7 @@ struct FeedFirmware {
 
 struct Feed {
   bool valid = false;
-  long seq = 0, serverNow = 0;
+  int64_t seq = 0, serverNow = 0;   // milliseconds since 1970: does not fit a 32-bit long
   char mode[10] = "idle";   // pairing | idle | game
   char name[32] = "";
   char code[8] = "";

@@ -57,7 +57,7 @@ Ein kleiner Zustandsautomat: WLAN → Registrieren → (Code zeigen) → Verbind
 
 ### WLAN
 
-- WiFiManager-Portal (Hotspot „score67-XXXX“, XXXX = Ende der MAC) **nur**, wenn keine Zugangsdaten gespeichert sind oder UP 5 s gehalten wird.
+- WiFiManager-Portal (Hotspot „score67-XXXX“, XXXX = Ende der MAC) **nur**, wenn keine Zugangsdaten gespeichert sind oder UP 5 s gehalten wird. Ab 0.2.8 mit **WPA2-Passwort** (8 Ziffern je Tafel, nach Werksreset neu), das die Tafel bei offenem Hotspot anzeigt („PW 12345678“).
 - **Bis zu 3 Netze** speichern (z. B. Vereins-WLAN und Handy-Hotspot) und reihum versuchen. Kein automatischer Wechsel ins Portal, wenn ein Netz fehlt – der Hotspot wird oft erst später eingeschaltet; die Tafel versucht es im Hintergrund weiter.
 - **Nur 2,4 GHz:** Beim iPhone-Hotspot „Maximale Kompatibilität“ einschalten.
 
@@ -121,7 +121,7 @@ Gestoppt wird `clock.ms` direkt angezeigt. Bei 0:00 bleibt sie stehen und blinkt
 - **Hardware-Watchdog**: hängt die Hauptschleife > 10 s, startet die Tafel neu und zeigt danach den letzten Stand wieder an, sobald verbunden.
 - **Heap prüfen**, ArduinoJson mit festem Puffer (eine Nachricht ist < 1 KB).
 - **Zertifikate**: ISRG Root X1 **und** X2 einbauen (oder das Zertifikats-Bundle des ESP32-Cores), damit ein Kettenwechsel von Let's Encrypt die Tafeln nicht trennt.
-- Offline: letzter Stand bleibt, Uhr läuft lokal weiter, roter Punkt.
+- Offline: letzter Stand bleibt, roter Punkt. Ab 0.2.8 bleibt die Uhr beim Verbindungsverlust stehen (der Schreiber hat sie vielleicht gestoppt); vorher zeigte die Tafel offline das Logo statt des Spielstands.
 
 ### Status an den Server
 
@@ -200,7 +200,7 @@ lib_deps =
 
 - **Erstes Flashen:** `pio run -t upload` per USB-C; ohne Port: BOOT halten, RESET kurz, BOOT los.
 - **Web-Flasher** (für Vereine, ohne Entwicklungsumgebung): Seite auf score67.de mit ESP Web Tools; Manifest + zusammengeführtes Image (`esptool.py merge_bin`).
-- **OTA – Server-Seite umgesetzt (5. Oktober 2026):** Releases liegen in score67 (Tabelle `firmware_release`). Hochladen mit `tools/fw_release.py upload firmware.bin 0.2.0` (Operator-Token `FIRMWARE_ADMIN_TOKEN`); neue Versionen starten im Kanal **test** und gehen nur an Tafeln mit „Beta-Firmware erhalten“, danach `channel 0.2.0 stable` für alle, `off` zieht sie zurück. Der kompakte Feed enthält `firmware: {version, url, sha256, size}`, sobald für die Tafel eine neuere Version freigegeben ist. Die Tafel installiert **nur ohne laufendes Spiel**, lädt `/fw/<version>.bin` mit ihrem Token, rechnet beim Download die SHA-256 mit (`HTTPUpdate` prüft sie nicht selbst), meldet `{"ota": "downloading 0.2.0" / "failed: sha256" / "installed 0.2.0"}` und nach dem Neustart ihre neue `fw`. Rollback über einen **Boot-Zähler im NVS** (der Bootloader-Rollback ist im Standard-Arduino-Build abgeschaltet): gilt als gut erst nach erfolgreicher Verbindung zu score67.de, sonst nach 3 Fehlstarts zurück zur alten Partition. `tools/display_sim.py --fw=0.1.0` spielt den Ablauf ohne Hardware durch.
+- **OTA – Server-Seite umgesetzt (5. Oktober 2026):** Releases liegen in score67 (Tabelle `firmware_release`). Hochladen mit `tools/fw_release.py upload firmware.bin 0.2.0` (Operator-Token `FIRMWARE_ADMIN_TOKEN`); neue Versionen starten im Kanal **test** und gehen nur an Tafeln mit „Beta-Firmware erhalten“, danach `channel 0.2.0 stable` für alle, `off` zieht sie zurück. Der kompakte Feed enthält `firmware: {version, url, sha256, size}`, sobald für die Tafel eine neuere Version freigegeben ist. Die Tafel installiert **nur ohne laufendes Spiel**, lädt `/fw/<version>.bin` mit ihrem Token, rechnet beim Download die SHA-256 mit (`HTTPUpdate` prüft sie nicht selbst), meldet `{"ota": "downloading 0.2.0" / "failed: sha256" / "installed 0.2.0"}` und nach dem Neustart ihre neue `fw`. Rollback über einen **Boot-Zähler im NVS** (der Bootloader-Rollback ist im Standard-Arduino-Build abgeschaltet): gilt als gut erst nach erfolgreicher Verbindung zu score67.de, sonst nach 3 Fehlstarts zurück zur alten Partition. Ab 0.2.8 merkt sich die alte Firmware eine so zurückgerollte Version (NVS `s67-ota-bad`) und installiert sie nicht erneut (Status `skipped <version>: rolled back`). `tools/display_sim.py --fw=0.1.0` spielt den Ablauf ohne Hardware durch.
 
 ## Betrieb vor Ort
 

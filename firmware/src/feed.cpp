@@ -35,8 +35,8 @@ bool parseFeed(const char *json, Feed &feed) {
   }
   Feed f;
   f.valid = true;
-  f.seq = doc["seq"] | 0L;
-  f.serverNow = doc["server_now"] | 0L;
+  f.seq = doc["seq"].as<int64_t>();
+  f.serverNow = doc["server_now"].as<int64_t>();
   copyText(f.mode, sizeof f.mode, doc["mode"] | "idle");
   copyText(f.name, sizeof f.name, doc["name"] | "");
   copyText(f.code, sizeof f.code, doc["code"] | "");
