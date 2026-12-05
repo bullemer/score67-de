@@ -102,6 +102,7 @@ class DisplayConnect(StrictModel):
     code: str = Field(min_length=6, max_length=12)
 
 
+MAX_TIME_MS = 4102444800000  # 2100-01-01: later times break date formatting and Postgres
 LOGO_PATH = re.compile(r"^/api/s/[^/]+/matches/[^/]+/logo$")
 LOGO_MAX_REQUEST = 400_000
 LOGO_MAX_PIXELS = 4_000_000
@@ -191,10 +192,11 @@ class CreateBoard(StrictModel):
     description: str | None = Field(default=None, max_length=300)
     creator: str | None = Field(default=None, max_length=40)
     stream_url: str | None = Field(default=None, max_length=300)
-    scheduled_at: int | None = Field(default=None, ge=0)
+    scheduled_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     location: Location | None = None
     # Optional, e.g. from a fussball.de / basketball-bund.net lookup (fixture = its result).
     home: str | None = Field(default=None, max_length=60)
@@ -246,14 +248,20 @@ class CreateMatch(StrictModel):
     command_id: UUID
     home: str = Field(default="Home", min_length=1, max_length=60)
     away: str = Field(default="Guest", min_length=1, max_length=60)
-    scheduled_at: int | None = Field(default=None, ge=0)
+    scheduled_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     home_short: str | None = Field(default=None, max_length=SHORT_MAX)
     away_short: str | None = Field(default=None, max_length=SHORT_MAX)
     fixture: dict | None = None
     fixture_logos: bool = False
+
+
+def variant_of(body):
+    """The basketball play mode of a create request (None = regular 5 on 5)."""
+    return "3x3" if body.sport == "basketball" and body.basketball_variant == "3x3" else None
 
 
 class Claim(StrictModel):
@@ -294,8 +302,9 @@ class TournamentPoints(StrictModel):
 class CreateTournament(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     sport: Literal["football", "basketball"] = "football"
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     language: Literal["de", "en"] = "de"
-    starts_at: int = Field(ge=0)                       # ms
+    starts_at: int = Field(ge=0, le=MAX_TIME_MS)       # ms
     periods: int = Field(default=1, ge=1, le=4)
     minutes: int = Field(default=10, ge=1, le=60)
     break_minutes: int = Field(default=5, ge=0, le=60)
@@ -312,9 +321,12 @@ class TournamentUpdate(StrictModel):
     name: str | None = Field(default=None, min_length=1, max_length=80)
     # Done with it: listed under "archived" (true) or back with the current ones (false).
     archived: bool | None = None
-    starts_at: int | None = Field(default=None, ge=0)
+    starts_at: int | None = Field(default=None, ge=0, le=MAX_TIME_MS)
     break_minutes: int | None = Field(default=None, ge=0, le=60)
     order: list[str] | None = Field(default=None, max_length=120)   # match ids in the new order
+    # The knockout round, as on the create page: added, changed or removed until it has started.
+    knockout: Literal[0, 2, 4, 8] | None = None
+    third_place: bool | None = None
 
 
 class TournamentResult(StrictModel):
@@ -380,7 +392,7 @@ class Command(StrictModel):
 COUNTED_EVENTS = ("score", "red_card", "yellow_card", "team_foul", "timeout", "personal_foul", "technical_foul") + BASKETBALL_STATS + FOOTBALL_EVENTS
 PRIVATE_EVENTS = ("personal_foul", "technical_foul", "assign_foul_player", "lineup") + FOOTBALL_EVENTS
 # Shown to spectators in the extended ticker; steals, blocks and turnovers stay with the controllers.
-PUBLIC_STATS = ("rebound", "assist", "free_throw_missed", "two_missed", "three_missed")
+PUBLIC_STATS = ("rebound", "assist", "free_throw_missed", "one_missed", "two_missed", "three_missed")
 CORRECTION_EVENTS = tuple(f"{kind}_correction" for kind in COUNTED_EVENTS)
 
 
@@ -704,7 +716,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     def device_slugs(db, request):
         """Boards this browser controls: its device first, then leftover per-board cookies."""
         device_id = device_of(db, request)
-        slugs = list(db.scalars(select(Admin.slug).where(Admin.device_id == device_id, Admin.revoked == False)
+        slugs = list(db.scalars(select(Admin.slug).where(Admin.device_id == device_id, Admin.revoked.is_(False))
                                 .distinct())) if device_id else []
         return slugs + [slug for slug in legacy_slugs(request.cookies) if slug not in slugs]
 
@@ -717,7 +729,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         device_id = device_id or current_device(db, cookies)
         if not device_id:
             return None
-        return db.scalar(select(Admin).where(Admin.slug == slug, Admin.device_id == device_id, Admin.revoked == False)
+        return db.scalar(select(Admin).where(Admin.slug == slug, Admin.device_id == device_id, Admin.revoked.is_(False))
                          .order_by(Admin.last_seen_at.desc()).limit(1))
 
     def authorize(db, slug, request):
@@ -755,7 +767,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     def viewer_allowed(db, b, cookies, key):
         """Public boards are open; private ones only to controllers and OBS (overlay key)."""
-        if not b.private or (key and b.overlay_key and hmac.compare_digest(key, b.overlay_key)):
+        if not b.private or (key and b.overlay_key and hmac.compare_digest(key.encode(), b.overlay_key.encode())):
             return True
         if cookie_admin(db, b.slug, cookies):
             return True
@@ -892,11 +904,6 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     def sports():
         return [FOOTBALL, BASKETBALL, TENNIS]
 
-    @app.get("/api/templates")
-    def available_templates():
-        return [{"id": "standard", "kind": "stream", "views": ["scoreboard", "score_big", "hidden"]},
-                {"id": "board", "kind": "screen", "views": ["score_big"]}]
-
     @app.post("/api/scoreboards", status_code=201)
     def create(body: CreateBoard, request: Request, response: Response):
         now = time.time()
@@ -937,7 +944,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             b.owner_id = account.id if account else None
             db.add(b)
             db.flush()
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             db.add(Match(id=match_id, slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -1005,6 +1012,10 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/matches/{match_id}/logo")
     def upload_logo(slug: str, match_id: str, body: LogoUpload, request: Request):
+        # Decoding an image costs CPU: only for a controller of this board.
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            db.commit()
         png = encode_logo(body.data) if body.data is not None else None
         with lock, app.state.sessions() as db:
             admin = authorize(db, slug, request)
@@ -1125,7 +1136,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         with lock, app.state.sessions() as db:
             a = authorize(db, slug, request)
             result = [{"id": x.id, "label": x.label, "last_seen_at": x.last_seen_at, "email": bool(x.account_id),
-                       "current": x.id == a.id} for x in db.scalars(select(Admin).where(Admin.slug == slug, Admin.revoked == False))]
+                       "current": x.id == a.id} for x in db.scalars(select(Admin).where(Admin.slug == slug, Admin.revoked.is_(False)))]
             db.commit()
             adopt_legacy(db, request, response)
             db.commit()
@@ -1139,6 +1150,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             if not target or target.slug != slug:
                 raise HTTPException(404, "not_found")
             target.revoked = True
+            if target.device_id:
+                # Every entry of that device goes, or the browser keeps access through another one.
+                for other in db.scalars(select(Admin).where(Admin.slug == slug, Admin.device_id == target.device_id,
+                                                            Admin.revoked.is_(False))):
+                    other.revoked = True
             if target.account_id:
                 # Removing the signed-in owner's access unlinks the board from that email.
                 b = board(db, slug)
@@ -1373,7 +1389,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     response.set_cookie("score67_viewer", token, httponly=True, secure=secure,
                                         samesite="lax", path="/")
                 viewer = digest(token)
-            return {"watching_now": audience.count(slug, viewer)}
+            source = digest(request.client.host) if request.client else None
+            return {"watching_now": audience.count(slug, viewer, source)}
 
     @app.get("/api/s/{slug}/state")
     def current_state(slug: str, request: Request):
@@ -1449,7 +1466,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     s = state(db, b, m.id)
                     games.append({**{k: s[k] for k in ("sport", "team_fouls_enabled", "match_id", "revision", "phase", "home", "away", "period_count",
                         "period_length_min", "created_at", "scheduled_at", "archived", "active", "trashed", "trash_reason", "trashed_at")},
-                        "lineup_size": s.get("lineup_size"), "fixture": m.fixture,
+                        "lineup_size": s.get("lineup_size"), "variant": s.get("variant"), "fixture": m.fixture,
                         **({"tennis": s["tennis"]} if s["sport"] == "tennis" else {}),
                         **({"shootout": s["shootout"]} if s.get("shootout") else {})})
                 t = db.get(Tournament, b.slug)
@@ -1573,8 +1590,11 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             own = device_of(db, request)
             if own and own != target.id:
                 # Merge: this browser's boards and every browser already joined to it move over.
+                have = set(db.scalars(select(Admin.slug).where(Admin.device_id == target.id, Admin.revoked.is_(False))))
                 for admin in db.scalars(select(Admin).where(Admin.device_id == own)):
                     admin.device_id = target.id
+                    if admin.slug in have:
+                        admin.revoked = True  # the joined device already has access: one entry per board
                 for row in db.scalars(select(DeviceToken).where(DeviceToken.device_id == own)):
                     row.device_id = target.id
                 for team in db.scalars(select(SavedTeam).where(SavedTeam.device_id == own)):
@@ -1767,6 +1787,47 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             if m and m.state.get("phase") == "pre_game":
                 m.scheduled_at = g["scheduled_at"]
 
+    def append_knockout(db, b, t, plan, now):
+        """Adds the knockout games of plan (tournament.knockout_plan) after the
+        other games, each with its own game showing where its teams come from."""
+        first = len(t.games)
+        t.games = [*t.games, *({"match_id": str(uuid4()), "home": None, "away": None, "result": None, "scheduled_at": 0,
+                                "stage": ko["stage"], "number": ko["number"], "ko": i, "slots": ko["slots"]}
+                               for i, ko in enumerate(plan))]
+        retime(t)
+        for g in t.games[first:]:
+            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport, variant=t.settings.get("variant"))
+            for i, side in enumerate(("home", "away")):
+                s[side].update(**placeholder(t, g["slots"][i], b.language))
+            db.add(Match(id=g["match_id"], slug=t.slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
+
+    def change_knockout(db, b, t, knockout, third):
+        """Adds, changes or removes the knockout round of a running tournament.
+        Possible until the first knockout game has started (or got a result)."""
+        third = bool(third and knockout)
+        if (knockout, third) == (t.settings.get("knockout", 0), bool(t.settings.get("third_place"))):
+            return
+        groups = t.settings.get("groups", 1)
+        sizes = [sum(1 for team in t.teams if team.get("group", 0) == g) for g in range(groups)]
+        problem = tournament.knockout_error(groups, sizes, knockout, third)
+        if problem:
+            raise HTTPException(422, problem)
+        lives = tournament_lives(db, b, t)
+        old = [g for g in t.games if g.get("stage", "group") != "group"]
+        if any(tournament.locked(g, lives.get(g["match_id"])) for g in old):
+            raise HTTPException(409, "knockout_started")
+        now = time.time()
+        for g in old:
+            m = db.get(Match, g["match_id"])
+            if m and not m.deleted_at:
+                m.deleted_at = now
+                m.revision += 1
+            if b.active_match == g["match_id"]:
+                b.active_match = None
+        t.games = [g for g in t.games if g.get("stage", "group") == "group"]
+        t.settings = {**t.settings, "knockout": knockout, "third_place": third}
+        append_knockout(db, b, t, tournament.knockout_plan(groups, knockout, third), now)
+
     @app.post("/api/tournaments", status_code=201)
     def create_tournament(body: CreateTournament, request: Request, response: Response):
         now = time.time()
@@ -1809,6 +1870,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 teams.append({"id": str(uuid4()), "name": team_name, "short": short.upper(), "color": color.lower(),
                               "saved_team_id": saved.id, "players": players})
             # Groups: as chosen, otherwise spread in turn (A, B, A, B, ...).
+            if body.groups > 1 and any(entry.group is not None and entry.group >= body.groups for entry in body.teams):
+                raise HTTPException(422, "invalid_value")  # a team in group C of a two-group day would be left out
             for i, (entry, team) in enumerate(zip(body.teams, teams)):
                 team["group"] = (entry.group if entry.group is not None else i % body.groups) if body.groups > 1 else 0
             members = [[i for i, team in enumerate(teams) if team["group"] == g] for g in range(body.groups)]
@@ -1825,14 +1888,15 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             db.flush()
             settings = {"periods": body.periods, "minutes": body.minutes, "break_minutes": body.break_minutes,
                         "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz,
-                        "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place}
+                        "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place,
+                        **({"variant": "3x3"} if variant_of(body) else {})}
             starts_at = body.starts_at / 1000
             plan = tournament.group_order(members)
             knockout = tournament.knockout_plan(body.groups, body.knockout, body.third_place)
             games = []
             times = tournament.game_times(starts_at, settings, len(plan) + len(knockout))
             for (h, a, g), at in zip(plan, times):
-                s = initial_state(body.periods, body.minutes, body.sport)
+                s = initial_state(body.periods, body.minutes, body.sport, variant=variant_of(body))
                 for side, team in (("home", teams[h]), ("away", teams[a])):
                     s[side].update(name=team["name"], short=team["short"], color=team["color"], squad=deepcopy(team["players"]))
                 m = Match(id=str(uuid4()), slug=slug, state=s, created_at=now, scheduled_at=at)
@@ -1841,14 +1905,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                               "stage": "group", **({"group": g} if body.groups > 1 else {})})
             t = Tournament(slug=slug, name=name, sport=body.sport, starts_at=starts_at, settings=settings,
                            teams=teams, games=games, created_at=now, updated_at=now)
-            for i, (ko, at) in enumerate(zip(knockout, times[len(plan):])):
-                t.games = [*t.games, {"match_id": str(uuid4()), "home": None, "away": None, "result": None, "scheduled_at": at,
-                                      "stage": ko["stage"], "number": ko["number"], "ko": i, "slots": ko["slots"]}]
-            for g in t.games[len(plan):]:
-                s = initial_state(body.periods, body.minutes, body.sport)
-                for i, side in enumerate(("home", "away")):
-                    s[side].update(**placeholder(t, g["slots"][i], body.language))
-                db.add(Match(id=g["match_id"], slug=slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
+            append_knockout(db, b, t, knockout, now)
             games = t.games
             b.active_match = games[0]["match_id"]
             db.add(t)
@@ -1872,8 +1929,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.put("/api/s/{slug}/tournament")
     def update_tournament(slug: str, body: TournamentUpdate, request: Request):
-        """Rename, move the start, change the break, or put the games in a new order
-        (the planned times follow the order)."""
+        """Rename, move the start, change the break, add or change the knockout
+        round, or put the games in a new order (the planned times follow the order)."""
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
             b = board(db, slug)
@@ -1890,6 +1947,9 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                         for g in t.games):
                     raise HTTPException(409, "finish_first")
                 t.settings = {**t.settings, "archived_at": time.time() if body.archived else None}
+            if body.knockout is not None or body.third_place is not None:
+                change_knockout(db, b, t, t.settings.get("knockout", 0) if body.knockout is None else body.knockout,
+                                t.settings.get("third_place", False) if body.third_place is None else body.third_place)
             if body.order is not None:
                 by_id = {g["match_id"]: g for g in t.games}
                 if sorted(body.order) != sorted(by_id):
@@ -1950,10 +2010,14 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/matches", status_code=201)
     def create_match(slug: str, body: CreateMatch, request: Request):
+        # Only a controller may make the server fetch logos from the source site.
+        with lock, app.state.sessions() as db:
+            authorize(db, slug, request)
+            db.commit()
         logos = fixture_logos(body)
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
-            b = board(db, slug)
+            board(db, slug)  # 404 for an unknown board
             key = f"{slug}:{body.command_id}"
             fingerprint = digest("create_match:" + json.dumps(body.model_dump(mode="json"), sort_keys=True))
             receipt = db.get(Receipt, key)
@@ -1965,7 +2029,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 raise HTTPException(422, "schedule_future")
             if not body.home.strip() or not body.away.strip():
                 raise HTTPException(422, "invalid_value")
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             m = Match(id=str(uuid4()), slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -2057,7 +2121,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 if active and active.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
                     raise HTTPException(409, "game_running")
                 new = Match(id=str(uuid4()), slug=slug,
-                            state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size")))
+                            state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size"),
+                                                variant=m.state.get("variant")))
                 if m.state["sport"] == "tennis":
                     from .tennis import initial
                     t = m.state["tennis"]
@@ -2074,7 +2139,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             elif body.action == "undo":
                 if m.state["phase"] == "finished":
                     require_free_device(db, request, slug)
-                last = db.scalar(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
+                last = db.scalar(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled.is_(False))
                                  .order_by(MatchEvent.id.desc()).limit(1))
                 if not last or body.data.get("event_id") != last.id:
                     raise HTTPException(409, "undo_changed")
@@ -2139,7 +2204,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 if body.action == "period_set":
                     # Back into a period: its clock continues where that period stopped.
                     data = {"period": body.data.get("period"), "resume_ms": 0}
-                    for event in db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled == False)
+                    for event in db.scalars(select(MatchEvent).where(MatchEvent.match_id == m.id, MatchEvent.cancelled.is_(False))
                                             .order_by(MatchEvent.id)):
                         if event.payload["type"] in ("period_end", "game_end") and event.payload.get("period") == data["period"]:
                             data["resume_ms"] = min(event.payload.get("clock_ms") or 0, m.state["period_length_min"] * 60000)

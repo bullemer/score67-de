@@ -243,6 +243,44 @@ void main() {
     expect(went, '/s/abc/control');
   });
 
+  testWidgets('a page older than the game still starts it', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    final sent = <dynamic>[];
+    String? went;
+    var data = sample(firstResult: [1, 0]);
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (p) => went = p,
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async {
+            if (method == 'POST') {
+              sent.add(body!['expected_revision']);
+              if (body['expected_revision'] != 3) {
+                // Players were typed in on another phone meanwhile.
+                data = sample(firstResult: [1, 0]);
+                (data['games'] as List)[1]['revision'] = 3;
+                throw _Refused('state_changed');
+              }
+              return {};
+            }
+            return data;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tournament-now')));
+    await tester.pumpAndSettle();
+    expect(sent, [0, 3]);
+    expect(went, '/s/abc/control');
+  });
+
   testWidgets('create: halves choice, and a refusal shows its reason', (
     tester,
   ) async {
@@ -469,6 +507,90 @@ void main() {
     expect(sent!['teams'][0], {'saved_team_id': 's13', 'group': 0});
   });
 
+  testWidgets('organiser adds a final later, not once it started', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    Map? sent;
+    var started = false;
+    Map<String, dynamic> data() {
+      final base = sample();
+      final teams = [
+        ...(base['teams'] as List),
+        {'id': 'd', 'name': 'Eintracht', 'short': 'EIN', 'color': '#facc15'},
+      ];
+      final games = List<Map<String, dynamic>>.from(base['games'] as List);
+      if (sent != null) {
+        games.add({
+          ...games[1],
+          'match_id': 'f',
+          'home': null,
+          'away': null,
+          'phase': started ? 'period_running' : 'pre_game',
+          'stage': 'final',
+          'number': 1,
+          'slots': ['1. Gruppe A', '2. Gruppe A'],
+        });
+      }
+      return {
+        ...base,
+        'teams': teams,
+        'games': games,
+        'settings': {
+          'groups': 1,
+          'knockout': sent?['knockout'] ?? 0,
+          'third_place': sent?['third_place'] ?? false,
+        },
+      };
+    }
+
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (_) {},
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async {
+            if (method == 'PUT') sent = body as Map;
+            return data();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.knockout.edit_note'), findsOneWidget);
+    // Four teams in one group: semi-finals yes, quarter-finals no.
+    ChoiceChip chip(int k) =>
+        tester.widget<ChoiceChip>(find.byKey(ValueKey('edit-knockout-$k')));
+    expect(chip(4).onSelected, isNotNull);
+    expect(chip(8).onSelected, isNull);
+    // No knockout round yet: no third place either.
+    SwitchListTile third() =>
+        tester.widget<SwitchListTile>(find.byKey(const ValueKey('edit-third')));
+    expect(third().onChanged, isNull);
+    await tester.ensureVisible(find.byKey(const ValueKey('edit-knockout-2')));
+    await tester.tap(find.byKey(const ValueKey('edit-knockout-2')));
+    await tester.pumpAndSettle();
+    expect(sent, {'knockout': 2, 'third_place': false});
+    // Final only, four teams: third place (3rd v 4th) can be added.
+    expect(third().onChanged, isNotNull);
+    await tester.ensureVisible(find.byKey(const ValueKey('edit-third')));
+    await tester.tap(find.byKey(const ValueKey('edit-third')));
+    await tester.pumpAndSettle();
+    expect(sent, {'knockout': 2, 'third_place': true});
+    // The final has started: shown, but no longer changeable.
+    started = true;
+    final state = tester.state(find.byType(TournamentPage)) as dynamic;
+    await state.load();
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.knockout.started'), findsOneWidget);
+    expect(chip(0).onSelected, isNull);
+    expect(third().onChanged, isNull);
+  });
   testWidgets('knockout games: open teams, group tables and podium', (
     tester,
   ) async {

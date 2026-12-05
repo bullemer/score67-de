@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'basketball_variant.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -48,6 +49,19 @@ const _groupNames = 'ABCD';
 /// Knockout rounds the server can draw: "groups-teams in the first round"
 /// (backend tournament.SEEDS).
 const _seeds = {'1-2', '1-4', '1-8', '2-2', '2-4', '2-8', '4-4', '4-8'};
+
+/// Can this knockout round (teams in its first round) be drawn from the groups?
+bool _knockoutPossible(int groups, List<int> sizes, int k) =>
+    k == 0 ||
+    (_seeds.contains('$groups-$k') &&
+        sizes.isNotEmpty &&
+        k ~/ groups <= sizes.reduce((a, b) => a < b ? a : b));
+
+/// A game for third place: the semi-final losers, or with only a final the
+/// next two of the table (one group of 4+) or both runners-up (two groups).
+bool _thirdPossible(int groups, List<int> sizes, int k) =>
+    _knockoutPossible(groups, sizes, k) &&
+    (k >= 4 || (k == 2 && (groups == 2 || (groups == 1 && sizes[0] >= 4))));
 
 /// Saved teams shown before "show all" (the rest is found with the search).
 const _savedShown = 12;
@@ -134,6 +148,8 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   final name = TextEditingController(), newTeam = TextEditingController();
   final newTeamFocus = FocusNode();
   String sport = 'football', newColor = _colors.first, error = '';
+  // Basketball play mode of every game: '5x5' or '3x3'.
+  String variant = '5x5';
   late DateTime start;
   // One running game time by default (e.g. 10 minutes), no break between games.
   int periods = 1, minutes = 10, breakMinutes = 0;
@@ -212,12 +228,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   }
 
   bool get groupsOk => groupSizes.every((n) => n >= (groups == 1 ? 3 : 2));
-  bool knockoutOk(int k) {
-    if (k == 0) return true;
-    final sizes = groupSizes;
-    return _seeds.contains('$groups-$k') &&
-        k ~/ groups <= sizes.reduce((a, b) => a < b ? a : b);
-  }
+  bool knockoutOk(int k) => _knockoutPossible(groups, groupSizes, k);
 
   void setGroups(int value) => setState(() {
     groups = value;
@@ -230,7 +241,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   /// Keeps the knockout choice possible after teams or groups change.
   void fixKnockout() {
     if (!knockoutOk(knockout)) knockout = 0;
-    if (knockout < 4) thirdPlace = false;
+    if (!_thirdPossible(groups, groupSizes, knockout)) thirdPlace = false;
   }
 
   int get knockoutGames =>
@@ -349,6 +360,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
       final result = await widget.api('/api/tournaments', 'POST', {
         'name': name.text.trim(),
         'sport': sport,
+        if (sport == 'basketball') 'basketball_variant': variant,
         'language': widget.language,
         'starts_at': start.millisecondsSinceEpoch,
         'periods': periods,
@@ -442,6 +454,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         onSelectionChanged: (v) {
           setState(() {
             sport = v.first;
+            variant = '5x5';
             if (sport != 'basketball' && periods == 4) periods = 2;
             // Saved teams belong to one sport.
             teams.removeWhere((t) => t['saved_team_id'] != null);
@@ -449,6 +462,21 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
           loadSaved();
         },
       ),
+      if (sport == 'basketball') ...[
+        const SizedBox(height: 8),
+        BasketballVariantChoice(
+          value: variant,
+          t: t,
+          onChanged: (v) => setState(() {
+            variant = v;
+            // 3x3 plays one period of 10 minutes.
+            if (v == '3x3') {
+              periods = threeByThreePeriods;
+              minutes = threeByThreeMinutes;
+            }
+          }),
+        ),
+      ],
       heading(t('tournament.when')),
       Wrap(
         spacing: 12,
@@ -559,13 +587,15 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
             style: const TextStyle(color: Color(0xffb5c2d4)),
           ),
         ),
-      if (knockout >= 4)
+      if (knockout > 0)
         SwitchListTile(
           key: const ValueKey('tournament-third'),
           contentPadding: EdgeInsets.zero,
           title: Text(t('tournament.third_place')),
           value: thirdPlace,
-          onChanged: (v) => setState(() => thirdPlace = v),
+          onChanged: _thirdPossible(groups, groupSizes, knockout)
+              ? (v) => setState(() => thirdPlace = v)
+              : null,
         ),
       heading('${t('tournament.teams_title')} (${teams.length})'),
       if (saved.isNotEmpty) ...[
@@ -900,7 +930,9 @@ class _TournamentPageState extends State<TournamentPage> {
   }
 
   /// Make a game the board's current one and open the console on it.
-  Future<void> startGame(Map g) async {
+  /// The page may be older than the game (players typed in on another
+  /// phone): a refused start loads the tournament and tries once more.
+  Future<void> startGame(Map g, {bool retried = false}) async {
     if (g['active'] == true) {
       widget.navigate('/s/${widget.slug}/control');
       return;
@@ -924,6 +956,15 @@ class _TournamentPageState extends State<TournamentPage> {
     } catch (e) {
       if (mounted) {
         final code = apiCode(e);
+        if (code == 'state_changed' && !retried) {
+          await load();
+          final fresh = games
+              .where((x) => x['match_id'] == g['match_id'])
+              .firstOrNull;
+          if (fresh != null && mounted) {
+            return startGame(fresh as Map, retried: true);
+          }
+        }
         setState(() {
           busy = false;
           error = code;
@@ -1470,6 +1511,87 @@ class _TournamentPageState extends State<TournamentPage> {
     );
   }
 
+  /// Teams per group, as the knockout rules need them.
+  List<int> get groupSizes {
+    final settings = data!['settings'] as Map? ?? {};
+    final groups = settings['groups'] as int? ?? 1;
+    final sizes = List.filled(groups, 0);
+    for (final team in data!['teams'] as List) {
+      final i = groups == 1 ? 0 : _groupNames.indexOf(team['group'] ?? 'A');
+      if (i >= 0 && i < groups) sizes[i]++;
+    }
+    return sizes;
+  }
+
+  /// The knockout round, changeable until its first game started or got a result.
+  Widget knockoutSection() {
+    final settings = data!['settings'] as Map? ?? {};
+    final groups = settings['groups'] as int? ?? 1;
+    final knockout = settings['knockout'] as int? ?? 0;
+    final third = settings['third_place'] == true;
+    final sizes = groupSizes;
+    final started = games.any(
+      (g) =>
+          (g['stage'] ?? 'group') != 'group' &&
+          (g['manual'] == true ||
+              !['pre_game', 'missing'].contains(g['phase'])),
+    );
+    final editable = !started && !busy && data!['archived'] != true;
+    void change(int k, bool third) => send(base, 'PUT', {
+      'knockout': k,
+      'third_place': third && _thirdPossible(groups, sizes, k),
+    });
+    return Padding(
+      key: const ValueKey('tournament-knockout-edit'),
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t('tournament.knockout'),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final k in [0, 2, 4, 8])
+                ChoiceChip(
+                  key: ValueKey('edit-knockout-$k'),
+                  label: Text(t('tournament.knockout.$k')),
+                  selected: knockout == k,
+                  onSelected:
+                      editable &&
+                          knockout != k &&
+                          _knockoutPossible(groups, sizes, k)
+                      ? (_) => change(k, third)
+                      : null,
+                ),
+            ],
+          ),
+          SwitchListTile(
+            key: const ValueKey('edit-third'),
+            contentPadding: EdgeInsets.zero,
+            title: Text(t('tournament.third_place')),
+            value: third,
+            onChanged: editable && _thirdPossible(groups, sizes, knockout)
+                ? (v) => change(knockout, v)
+                : null,
+          ),
+          Text(
+            t(
+              started
+                  ? 'tournament.knockout.started'
+                  : 'tournament.knockout.edit_note',
+            ),
+            style: const TextStyle(color: Color(0xffb5c2d4), fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget schedule() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
@@ -1502,6 +1624,7 @@ class _TournamentPageState extends State<TournamentPage> {
             data!['admin'] == true ? reorder(from, to) : null,
         children: [for (final (i, g) in games.indexed) gameTile(i, g)],
       ),
+      if (data!['admin'] == true) knockoutSection(),
     ],
   );
 
@@ -1810,7 +1933,7 @@ class _TournamentPageState extends State<TournamentPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '${t(data!['sport'])} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}${archived ? ' · ${t('tournament.archived')}' : ''}',
+          '${t(data!['sport'])}${data!['settings']?['variant'] == '3x3' ? ' ${t('basketball.variant.3x3')}' : ''} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}${archived ? ' · ${t('tournament.archived')}' : ''}',
           style: const TextStyle(color: Color(0xffb5c2d4)),
         ),
         const SizedBox(height: 12),

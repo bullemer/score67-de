@@ -5,10 +5,11 @@ import 'package:flutter/material.dart';
 class BoxRow {
   final String? id;
   final String label;
-  int ms = 0, pts = 0, ftm = 0, fta = 0, two = 0, three = 0;
+  int ms = 0, pts = 0, ftm = 0, fta = 0, one = 0, two = 0, three = 0;
 
   /// Field-goal attempts (made + missed), counted once misses are entered.
-  int twoAttempts = 0, threeAttempts = 0, ast = 0;
+  /// [one]/[oneAttempts]: 3x3 baskets from inside the arc (1 point).
+  int oneAttempts = 0, twoAttempts = 0, threeAttempts = 0, ast = 0;
   int pf = 0, reb = 0, goals = 0, yellow = 0, red = 0;
   BoxRow(this.id, this.label);
 
@@ -17,8 +18,10 @@ class BoxRow {
     pts += o.pts;
     ftm += o.ftm;
     fta += o.fta;
+    one += o.one;
     two += o.two;
     three += o.three;
+    oneAttempts += o.oneAttempts;
     twoAttempts += o.twoAttempts;
     threeAttempts += o.threeAttempts;
     ast += o.ast;
@@ -155,13 +158,21 @@ String playerLabelOf(Map p) {
     final type = '${e['type']}';
     if (type.endsWith('_correction')) continue;
     final player = e['player'] as Map?;
-    final r = player == null ? teamRow : row(player);
+    // An own goal counts for this team, but the player named is an opponent:
+    // it goes to the team row (totals still match the score), never to him.
+    final ownGoal = type == 'score' && e['detail'] == 'own_goal';
+    final r = player == null || ownGoal ? teamRow : row(player);
     switch (type) {
       case 'score':
         final points = (e['points'] as num).toInt();
         r.pts += points;
         if (!basketball) {
           r.goals += points;
+        } else if (points == 1 &&
+            e['variant'] == '3x3' &&
+            e['detail'] != 'free_throw') {
+          r.one++;
+          r.oneAttempts++;
         } else if (points == 1) {
           r.ftm++;
           r.fta++;
@@ -178,6 +189,8 @@ String playerLabelOf(Map p) {
         if (!basketball) teamRow.goals += (e['points'] as num).toInt();
       case 'free_throw_missed':
         r.fta++;
+      case 'one_missed':
+        r.oneAttempts++;
       case 'two_missed':
         r.twoAttempts++;
       case 'three_missed':
@@ -207,6 +220,13 @@ String playerLabelOf(Map p) {
     total: total,
     minutes: lineupUsed && state['clock']?['enabled'] == true,
   );
+}
+
+/// Field-goal percentage once a miss was entered, else '–'.
+String fieldGoalPercent(BoxRow r) {
+  final made = r.one + r.two + r.three;
+  final attempts = r.oneAttempts + r.twoAttempts + r.threeAttempts;
+  return attempts > made ? '${(100 * made / attempts).round()}%' : '–';
 }
 
 String minutesText(int ms) {
@@ -247,9 +267,24 @@ class _BoxScorePanelState extends State<BoxScorePanel> {
       period,
       s['phase'] == 'period_running' ? widget.elapsed() : 0,
     );
+    // 3x3: baskets count 1 (inside the arc) and 2 (behind it); no 3P column.
+    final threeByThree = s['variant'] == '3x3';
     final columns = basketball
-        ? ['MIN', 'PTS', 'FT', 'FT%', '2P', '3P', 'FG%', 'PF', 'RB', 'AS']
+        ? [
+            'MIN',
+            'PTS',
+            'FT',
+            'FT%',
+            threeByThree ? '1P' : '2P',
+            threeByThree ? '2P' : '3P',
+            'FG%',
+            'PF',
+            'RB',
+            'AS',
+          ]
         : ['MIN', t('box.goals'), 'YC', 'RC'];
+    String shots(int made, int attempts) =>
+        attempts > made ? '$made/$attempts' : '$made';
     List<String> cells(BoxRow r, {bool teamRow = false}) {
       final minutes = teamRow || !box.minutes ? '–' : minutesText(r.ms);
       return basketball
@@ -259,13 +294,14 @@ class _BoxScorePanelState extends State<BoxScorePanel> {
               '${r.ftm}/${r.fta}',
               r.fta == 0 ? '–' : '${(100 * r.ftm / r.fta).round()}%',
               // Made/attempted once a miss was entered, else made only.
-              r.twoAttempts > r.two ? '${r.two}/${r.twoAttempts}' : '${r.two}',
-              r.threeAttempts > r.three
-                  ? '${r.three}/${r.threeAttempts}'
-                  : '${r.three}',
-              r.twoAttempts + r.threeAttempts > r.two + r.three
-                  ? '${(100 * (r.two + r.three) / (r.twoAttempts + r.threeAttempts)).round()}%'
-                  : '–',
+              threeByThree
+                  ? shots(r.one, r.oneAttempts)
+                  : shots(r.two, r.twoAttempts),
+              threeByThree
+                  ? shots(r.two, r.twoAttempts)
+                  : shots(r.three, r.threeAttempts),
+              fieldGoalPercent(r),
+
               '${r.pf}',
               '${r.reb}',
               '${r.ast}',

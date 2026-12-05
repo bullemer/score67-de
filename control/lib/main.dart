@@ -20,6 +20,7 @@ import 'device_link.dart';
 import 'dates.dart';
 import 'squad.dart';
 import 'match_console.dart';
+import 'basketball_variant.dart';
 import 'team_editor.dart';
 import 'displays.dart';
 import 'board_displays.dart';
@@ -32,6 +33,7 @@ import 'box_score.dart';
 import 'led_display.dart';
 import 'command_queue.dart';
 import 'tournament.dart';
+import 'final_result.dart';
 import 'package:web/web.dart' as web;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -104,6 +106,8 @@ class _Score67State extends State<Score67> {
 
   // Create form: football defaults to 2 × 45, basketball to 4 × 10.
   String draftSport = 'football';
+  // Basketball play mode of a new game: '5x5' or '3x3'.
+  String draftVariant = '5x5';
   final draftTennis = <String, dynamic>{
     'category': 'women',
     'best_of': 3,
@@ -188,7 +192,10 @@ class _Score67State extends State<Score67> {
     } catch (_) {}
   }
 
-  Timer? refreshTimer, renderTimer, reconnectTimer;
+  Timer? refreshTimer, renderTimer, reconnectTimer, pingTimer;
+
+  /// When the live connection last brought a message (stopwatch ms).
+  int heardAt = 0;
   WebSocketChannel? channel;
   StreamSubscription? subscription;
   final pinInput = TextEditingController();
@@ -210,6 +217,7 @@ class _Score67State extends State<Score67> {
     draftFixture = f;
     if (draftSport != f['sport']) {
       draftSport = f['sport'];
+      draftVariant = '5x5'; // league games are regular 5 on 5
       applyDefaultFormat(draftSport);
       lineupInput.text = draftSport == 'basketball' ? '5' : '11';
     }
@@ -607,19 +615,24 @@ class _Score67State extends State<Score67> {
 
   /// [fresh]: the caller needs state from after this moment. A poll that is
   /// already under way may predate it, so wait for that one and ask again.
-  Future<void> refresh({bool fresh = false}) async {
+  /// Whether the last poll brought server state.
+  bool pollOk = false;
+
+  /// Loads the state; true when it arrived (fresh: a poll started after the call).
+  Future<bool> refresh({bool fresh = false}) async {
     if (polling) {
-      if (!fresh) return;
+      if (!fresh) return pollOk;
       await pollDone?.future;
       if (polling) {
         // A queued poll started meanwhile; it is new enough.
         await pollDone?.future;
-        return;
+        return pollOk;
       }
     }
     polling = true;
     final done = pollDone = Completer<void>();
     final start = stopwatch.elapsedMilliseconds;
+    pollOk = false;
     try {
       accept(
         Map<String, dynamic>.from(
@@ -627,6 +640,7 @@ class _Score67State extends State<Score67> {
         ),
         (stopwatch.elapsedMilliseconds - start) ~/ 2,
       );
+      pollOk = true;
     } on ApiError catch (e) {
       connected = false;
       error = e.code;
@@ -640,6 +654,7 @@ class _Score67State extends State<Score67> {
       unawaited(refresh());
     }
     if (mounted) setState(() {});
+    return pollOk;
   }
 
   bool followed = false;
@@ -686,11 +701,47 @@ class _Score67State extends State<Score67> {
     final url = uri(
       '/ws/s/$slug',
     ).replace(scheme: web.window.location.protocol == 'https:' ? 'wss' : 'ws');
-    channel = WebSocketChannel.connect(url);
-    subscription = channel!.stream.listen(
+    final socket = channel = WebSocketChannel.connect(url);
+    heardAt = stopwatch.elapsedMilliseconds;
+    var gone = false;
+    void lost() {
+      if (gone) return;
+      gone = true;
+      pingTimer?.cancel();
+      if (!mounted) return;
+      setState(() => connected = false);
+      reconnectTimer = Timer(Duration(milliseconds: reconnectMs), connect);
+      reconnectMs = (reconnectMs * 2).clamp(500, 5000);
+    }
+
+    // A connection that died without closing (the phone changed networks, a
+    // mobile network dropped it while idle) would never report anything
+    // again. The server answers "ping" with the state; silence means: reconnect.
+    pingTimer?.cancel();
+    pingTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (stopwatch.elapsedMilliseconds - heardAt > 40000) {
+        // Closing a dead socket may take long: reconnect at once.
+        unawaited(subscription?.cancel());
+        unawaited(socket.sink.close());
+        lost();
+        return;
+      }
+      try {
+        socket.sink.add('ping');
+      } catch (_) {}
+    });
+    subscription = socket.stream.listen(
       (data) {
+        heardAt = stopwatch.elapsedMilliseconds;
         reconnectMs = 500;
         if (admin) {
+          // The answer to a ping with nothing new needs no full reload.
+          final pushed = jsonDecode(data);
+          if (pushed is Map &&
+              pushed['match_id'] == serverState['match_id'] &&
+              pushed['revision'] == serverState['revision']) {
+            return;
+          }
           if (polling) {
             refreshQueued = true;
           } else {
@@ -701,12 +752,7 @@ class _Score67State extends State<Score67> {
         }
       },
       onError: (_) {},
-      onDone: () {
-        if (!mounted) return;
-        setState(() => connected = false);
-        reconnectTimer = Timer(Duration(milliseconds: reconnectMs), connect);
-        reconnectMs = (reconnectMs * 2).clamp(500, 5000);
-      },
+      onDone: lost,
     );
   }
 
@@ -896,6 +942,7 @@ class _Score67State extends State<Score67> {
             'period_count': draftPeriods,
             'period_length_min': draftMinutes,
             'lineup_size': draftLineup,
+            if (draftSport == 'basketball') 'basketball_variant': draftVariant,
           },
           'location': draftLocation,
           'description': draftDescription.text.trim().isEmpty
@@ -1097,196 +1144,6 @@ class _Score67State extends State<Score67> {
     ),
   );
 
-  Future<void> editSettings() async {
-    final home = TextEditingController(text: state['home']['name']);
-    final away = TextEditingController(text: state['away']['name']);
-    final homeShort = TextEditingController(text: state['home']['short']);
-    final awayShort = TextEditingController(text: state['away']['short']);
-    final count = TextEditingController(text: '${state['period_count']}');
-    final length = TextEditingController(text: '${state['period_length_min']}');
-    final seconds = TextEditingController(text: '${elapsed() ~/ 1000}');
-    final delay = TextEditingController(
-      text: '${state['overlay']['delay_ms']}',
-    );
-    String foulMode = state['foul_mode'] ?? 'team';
-    bool clock = state['clock']['enabled'],
-        auto = state['overlay']['auto_big'],
-        right = state['overlay']['position'] == 'top_right';
-    final initialRevision = state['revision'];
-    await showDialog<void>(
-      context: navigator.currentContext!,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => InputDialog(
-          title: Text(t('settings')),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  field('${t('home')} · ${t('name')}', home, maxLength: 60),
-                  field(t('short'), homeShort, maxLength: 3),
-                  field('${t('away')} · ${t('name')}', away, maxLength: 60),
-                  field(t('short'), awayShort, maxLength: 3),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (basketball)
-                        for (final format in [
-                          [4, 10],
-                          [4, 12],
-                          [8, 5],
-                          [2, 20],
-                        ])
-                          action('${format[0]} × ${format[1]}', () {
-                            count.text = '${format[0]}';
-                            length.text = '${format[1]}';
-                            update(
-                              () => foulMode = format[0] == 8
-                                  ? 'personal'
-                                  : 'team',
-                            );
-                          }),
-                      if (!basketball)
-                        action(t('format.halves'), () {
-                          count.text = '2';
-                          length.text = '45';
-                        }),
-                      if (!basketball)
-                        action(t('format.mini'), () {
-                          count.text = '1';
-                          length.text = '10';
-                        }),
-                    ],
-                  ),
-                  field(t('period_count'), count, numeric: true),
-                  field(t('period_length'), length, numeric: true),
-                  if (basketball)
-                    DropdownButtonFormField<String>(
-                      key: ValueKey(foulMode),
-                      initialValue: foulMode,
-                      isExpanded: true,
-                      decoration: InputDecoration(labelText: t('foul.mode')),
-                      items: [
-                        for (final mode in ['team', 'personal', 'both', 'off'])
-                          DropdownMenuItem(
-                            value: mode,
-                            child: Text(t('foul.mode.$mode')),
-                          ),
-                      ],
-                      onChanged: (value) => update(() => foulMode = value!),
-                    ),
-                  if (basketball) Text(t('basketball.pilot')),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('clock_enabled')),
-                    value: clock,
-                    onChanged: (v) => update(() => clock = v),
-                  ),
-                  if (clock != state['clock']['enabled'] && clock)
-                    field(t('clock_elapsed'), seconds, numeric: true),
-                  const Divider(),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('auto_big')),
-                    value: auto,
-                    onChanged: (v) => update(() => auto = v),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(t('right')),
-                    value: right,
-                    onChanged: (v) => update(() => right = v),
-                  ),
-                  field(t('delay'), delay, numeric: true),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text(t('cancel')),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (state['revision'] != initialRevision) {
-                  notify(t('error.state_changed'));
-                  Navigator.pop(context);
-                  return;
-                }
-                final c = int.tryParse(count.text),
-                    l = int.tryParse(length.text),
-                    d = int.tryParse(delay.text),
-                    e = int.tryParse(seconds.text);
-                if (c == null ||
-                    l == null ||
-                    d == null ||
-                    e == null ||
-                    c < 1 ||
-                    c > 12 ||
-                    c <
-                        (basketball
-                            ? (state['period'] as int).clamp(
-                                0,
-                                state['period_count'] as int,
-                              )
-                            : state['period']) ||
-                    l < 1 ||
-                    l > 120 ||
-                    d < 0 ||
-                    d > 30000 ||
-                    e < 0 ||
-                    e > 86400 ||
-                    home.text.trim().isEmpty ||
-                    away.text.trim().isEmpty ||
-                    homeShort.text.trim().isEmpty ||
-                    awayShort.text.trim().isEmpty) {
-                  notify(t('error.invalid_value'));
-                  return;
-                }
-                Navigator.pop(context);
-                final payload = <String, dynamic>{
-                  'home': {'name': home.text, 'short': homeShort.text},
-                  'away': {'name': away.text, 'short': awayShort.text},
-                  'period_count': c,
-                  'period_length_min': l,
-                  if (basketball) 'foul_mode': foulMode,
-                };
-                if (clock != state['clock']['enabled']) {
-                  payload['clock_enabled'] = clock;
-                  if (clock) payload['clock_elapsed_ms'] = e * 1000;
-                }
-                if (await command('settings', payload)) {
-                  await command('overlay', {
-                    'auto_big': auto,
-                    'position': right ? 'top_right' : 'top_left',
-                    'delay_ms': d,
-                  });
-                }
-              },
-              child: Text(t('save')),
-            ),
-          ],
-        ),
-      ),
-    );
-    // Controllers belong to the dialog and are released after its close animation.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    for (final c in [
-      home,
-      away,
-      homeShort,
-      awayShort,
-      count,
-      length,
-      seconds,
-      delay,
-    ]) {
-      c.dispose();
-    }
-  }
-
   Future<void> manageAccess() async {
     List<dynamic> devices;
     try {
@@ -1418,42 +1275,6 @@ class _Score67State extends State<Score67> {
       OutlinedButton(onPressed: nativeShare, child: Text(t('share.more'))),
     ],
   );
-
-  Future<void> showSharing() async {
-    await showDialog<void>(
-      context: navigator.currentContext!,
-      builder: (context) => AlertDialog(
-        title: Text(t('share.spectator')),
-        content: SizedBox(
-          width: 400,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (isPrivate)
-                  Text(
-                    t('privacy.note'),
-                    style: const TextStyle(color: Colors.orange),
-                  )
-                else ...[
-                  SelectableText(spectatorUrl),
-                  const SizedBox(height: 16),
-                  shareActions(),
-                ],
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('close')),
-          ),
-        ],
-      ),
-    );
-  }
 
   bool get isPrivate => state['private'] == true;
 
@@ -1909,6 +1730,7 @@ class _Score67State extends State<Score67> {
                 ? null
                 : (_) => setState(() {
                     draftSport = sport;
+                    draftVariant = '5x5';
                     applyDefaultFormat(sport);
                     lineupInput.text = sport == 'basketball' ? '5' : '11';
                   }),
@@ -1924,6 +1746,26 @@ class _Score67State extends State<Score67> {
         onChanged: (k, v) => setState(() => draftTennis[k] = v),
       )
     else ...[
+      if (draftSport == 'basketball') ...[
+        BasketballVariantChoice(
+          value: draftVariant,
+          t: t,
+          onChanged: busy
+              ? null
+              : (variant) => setState(() {
+                  draftVariant = variant;
+                  if (variant == '3x3') {
+                    draftPeriods = threeByThreePeriods;
+                    draftMinutes = threeByThreeMinutes;
+                    lineupInput.text = '$threeByThreeLineup';
+                  } else {
+                    applyDefaultFormat('basketball');
+                    lineupInput.text = '5';
+                  }
+                }),
+        ),
+        const SizedBox(height: 12),
+      ],
       numberStepper(t('period_count'), periodsInput, 1, 12),
       numberStepper(t('period_length'), minutesInput, 1, 120),
       Wrap(
@@ -1931,7 +1773,13 @@ class _Score67State extends State<Score67> {
         runSpacing: 4,
         children: [
           for (final format
-              in draftSport == 'basketball'
+              in draftSport == 'basketball' && draftVariant == '3x3'
+                  ? const [
+                      [1, 10],
+                      [1, 12],
+                      [2, 7],
+                    ]
+                  : draftSport == 'basketball'
                   ? const [
                       [4, 10],
                       [4, 12],
@@ -1972,7 +1820,9 @@ class _Score67State extends State<Score67> {
         spacing: 8,
         children: [
           for (final size
-              in draftSport == 'basketball'
+              in draftSport == 'basketball' && draftVariant == '3x3'
+                  ? const [3]
+                  : draftSport == 'basketball'
                   ? const [4, 5]
                   : const [5, 7, 9, 11])
             ChoiceChip(
@@ -2135,7 +1985,11 @@ class _Score67State extends State<Score67> {
 
   Future<void> editTeam(String team) async {
     if (!canWrite) return;
-    final revision = state['revision'];
+    final match = state['match_id'];
+    Object? look() => [
+      for (final key in ['name', 'short', 'color']) state[team][key],
+    ];
+    final before = look();
     final name = TextEditingController(text: state[team]['name']);
     final short = TextEditingController(text: state[team]['short']);
     final hex = TextEditingController(text: state[team]['color']);
@@ -2274,7 +2128,7 @@ class _Score67State extends State<Score67> {
                   notify(t('offline'));
                   return;
                 }
-                if (state['revision'] != revision) {
+                if (!unchanged(match, before, look())) {
                   notify(t('error.state_changed'));
                   Navigator.pop(context);
                   return;
@@ -2307,13 +2161,19 @@ class _Score67State extends State<Score67> {
     hex.dispose();
   }
 
+  /// What a dialog is about to change is still as it was when it opened.
+  /// Taps, the clock and a second scorer move the revision on all the time;
+  /// only a change to the same thing (or another game) drops the choice.
+  bool unchanged(Object? match, Object? before, Object? now) =>
+      state['match_id'] == match && jsonEncode(before) == jsonEncode(now);
+
   String playerLabel(dynamic player) => [
     if ((player['number'] ?? '').isNotEmpty) '#${player['number']}',
     if ((player['name'] ?? '').isNotEmpty) player['name'],
   ].join(' ');
 
   Future<void> editSquad(String team) async {
-    final revision = state['revision'], match = state['match_id'];
+    final match = state['match_id'], before = state[team]['squad'];
     final players = await showDialog<List<Map<String, dynamic>>>(
       context: navigator.currentContext!,
       builder: (context) => SquadDialog(
@@ -2324,7 +2184,7 @@ class _Score67State extends State<Score67> {
       ),
     );
     if (players == null || !mounted) return;
-    if (state['revision'] != revision || state['match_id'] != match) {
+    if (!unchanged(match, before, state[team]['squad'])) {
       notify(t('error.state_changed'));
       return;
     }
@@ -2356,7 +2216,13 @@ class _Score67State extends State<Score67> {
         (personal ? state[team]['personal_fouls'] : state[team]['squad'])
             as List? ??
         [];
-    final revision = state['revision'], match = state['match_id'];
+    final match = state['match_id'];
+    // The entry the player is added to (still there, not undone meanwhile).
+    Object? entry() => events
+        .where((e) => e['id'] == event['id'] && e['cancelled'] != true)
+        .map((e) => e['player'])
+        .toList();
+    final before = entry();
     final selected = await showDialog<String>(
       context: navigator.currentContext!,
       builder: (context) => SimpleDialog(
@@ -2413,7 +2279,7 @@ class _Score67State extends State<Score67> {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     numberInput?.dispose();
     if (selected == null || !mounted) return;
-    if (state['revision'] != revision || state['match_id'] != match) {
+    if ((before as List).isEmpty || !unchanged(match, before, entry())) {
       notify(t('error.state_changed'));
       return;
     }
@@ -2435,7 +2301,7 @@ class _Score67State extends State<Score67> {
     final input = TextEditingController(
       text: mmss((periodLengthMs - elapsed()).clamp(0, periodLengthMs)),
     );
-    final revision = state['revision'], match = state['match_id'];
+    final match = state['match_id'], period = state['period'];
     await showDialog<void>(
       context: navigator.currentContext!,
       builder: (context) => InputDialog(
@@ -2467,7 +2333,8 @@ class _Score67State extends State<Score67> {
                 return;
               }
               Navigator.pop(context);
-              if (revision != state['revision'] || match != state['match_id']) {
+              // The time left is absolute: only another period or game matters.
+              if (!unchanged(match, period, state['period'])) {
                 notify(t('error.state_changed'));
                 return;
               }
@@ -3053,59 +2920,14 @@ class _Score67State extends State<Score67> {
     }
   }
 
-  /// The match's end: the final result (and per-period scores) to confirm.
-  Future<bool> confirmFinal() async =>
-      await showDialog<bool>(
-        context: navigator.currentContext!,
-        builder: (context) => AlertDialog(
-          alignment: Alignment.topCenter,
-          insetPadding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
-          title: Text(t('final.title')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    '${state['home']['name']}  ${state['home']['score']} : ${state['away']['score']}  ${state['away']['name']}',
-                    style: const TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                if (state['shootout'] != null)
-                  Text(
-                    t('shootout.result')
-                        .replaceAll('{h}', '${state['shootout']['score'][0]}')
-                        .replaceAll('{a}', '${state['shootout']['score'][1]}'),
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: Color(0xffb6f36e),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                periodScores(),
-                const SizedBox(height: 8),
-                Text(t('final.note'), style: const TextStyle(fontSize: 13)),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(t('cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(t('final.confirm')),
-            ),
-          ],
-        ),
-      ) ??
-      false;
+  /// The match's end: score, teams in their colours and the winner (and the
+  /// per-period scores) to confirm.
+  Future<bool> confirmFinal() => confirmFinalResult(
+    navigator.currentContext!,
+    state: state,
+    t: t,
+    details: periodScores(),
+  );
 
   /// A player tapped without an action: on court or back to the bench.
   void toggleActive(String team, String playerId) {
@@ -3142,8 +2964,9 @@ class _Score67State extends State<Score67> {
         command(action, {'team': team, ...player});
       case 'foul' when !basketball:
         command('foul', {'team': team, ...player});
-      case 'ft' || '2pt' || '3pt':
-        final points = {'ft': 1, '2pt': 2, '3pt': 3}[action]!;
+      case 'ft' || '1pt' || '2pt' || '3pt':
+        // '1pt' is a 3x3 basket from inside the arc (no free throw).
+        final points = {'ft': 1, '1pt': 1, '2pt': 2, '3pt': 3}[action]!;
         command('score', {'team': team, 'points': points, ...player});
       case 'foul':
         if (state['foul_mode'] == 'team') {
@@ -3170,6 +2993,8 @@ class _Score67State extends State<Score67> {
         });
       case 'ft_miss':
         command('free_throw_missed', {'team': team, ...player});
+      case 'miss1':
+        command('one_missed', {'team': team, ...player});
       case 'miss2':
         command('two_missed', {'team': team, ...player});
       case 'miss3':
@@ -3242,6 +3067,8 @@ class _Score67State extends State<Score67> {
         return t('console.free_kick_short');
       case 'free_throw_missed':
         return t('console.ft_missed');
+      case 'one_missed':
+        return t('ball.flow_miss1');
       case 'two_missed':
         return t('ball.flow_miss2');
       case 'three_missed':
@@ -3251,7 +3078,11 @@ class _Score67State extends State<Score67> {
       case 'penalty':
         return t('console.penalty_short');
       case 'score':
-        return e['points'] == 1 ? t('console.ft_made') : '${e['points']} PTS';
+        // A 3x3 basket from inside the arc is 1 point without being a free throw.
+        return e['points'] == 1 &&
+                (e['variant'] != '3x3' || e['detail'] == 'free_throw')
+            ? t('console.ft_made')
+            : '${e['points']} PTS';
       case 'score_correction':
         return '${e['points']} PTS';
       case 'lineup':
@@ -3295,7 +3126,7 @@ class _Score67State extends State<Score67> {
   Future<void> adjustScore(String team) async {
     final current = state[team]['score'] as int;
     final input = TextEditingController(text: '$current');
-    final revision = state['revision'];
+    final match = state['match_id'];
     final target = await showDialog<int>(
       context: navigator.currentContext!,
       builder: (context) => StatefulBuilder(
@@ -3375,11 +3206,14 @@ class _Score67State extends State<Score67> {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     input.dispose();
     if (target == null || !mounted) return;
-    if (state['revision'] != revision) {
+    if (state['match_id'] != match) {
       notify(t('error.state_changed'));
       return;
     }
-    await command('score_adjust', {'team': team, 'delta': target - current});
+    // The score asked for counts: points scored meanwhile are not added again.
+    final delta = target - (state[team]['score'] as int);
+    if (delta == 0) return;
+    await command('score_adjust', {'team': team, 'delta': delta});
   }
 
   /// Change one player's number or name (double-tap on a console tile).
@@ -3398,7 +3232,11 @@ class _Score67State extends State<Score67> {
     if (adding) squad.add(player);
     final number = TextEditingController(text: player['number']);
     final name = TextEditingController(text: player['name']);
-    final revision = state['revision'];
+    final match = state['match_id'];
+    Object? entry() => (state[team]['squad'] as List? ?? [])
+        .where((p) => p['id'] == playerId)
+        .toList();
+    final before = entry();
     final ok = await showDialog<bool>(
       context: navigator.currentContext!,
       builder: (context) => InputDialog(
@@ -3458,20 +3296,20 @@ class _Score67State extends State<Score67> {
     name.dispose();
     if (ok != true || !mounted) return;
     if (adding && values.$1.isEmpty && values.$2.isEmpty) return;
-    if (state['revision'] != revision && !adding) {
+    if (state['match_id'] != match ||
+        (!adding && !unchanged(match, before, entry()))) {
       notify(t('error.state_changed'));
       return;
     }
-    if (adding) {
-      // The game went on meanwhile (ball, points): add to the squad as it is now.
-      squad
-        ..clear()
-        ..addAll([
-          for (final p in state[team]['squad'] as List? ?? [])
-            Map<String, dynamic>.from(p),
-          player,
-        ]);
-    }
+    // The game went on meanwhile (ball, points, other players): change the
+    // squad as it is now.
+    squad
+      ..clear()
+      ..addAll([
+        for (final p in state[team]['squad'] as List? ?? [])
+          p['id'] == player['id'] ? player : Map<String, dynamic>.from(p),
+        if (adding) player,
+      ]);
     player
       ..['number'] = values.$1
       ..['name'] = values.$2;
@@ -3552,7 +3390,9 @@ class _Score67State extends State<Score67> {
   Widget teamTab({bool page = false}) => TeamEditor(
     state: state,
     t: t,
-    enabled: canWrite,
+    // Squad and lineup are queued like taps (offline too, see command_queue).
+    enabled: canTap,
+    online: canWrite,
     api: tennis
         ? null
         : (path, method, body) => api(path, method: method, body: body),
@@ -3614,6 +3454,7 @@ class _Score67State extends State<Score67> {
     'free_kick',
     'penalty',
     'free_throw_missed',
+    'one_missed',
     'two_missed',
     'three_missed',
     'rebound',
@@ -3714,6 +3555,7 @@ class _Score67State extends State<Score67> {
       'free_kick',
       'penalty',
       'free_throw_missed',
+      'one_missed',
       'two_missed',
       'three_missed',
       'rebound',
@@ -3728,6 +3570,7 @@ class _Score67State extends State<Score67> {
       'free_kick',
       'penalty',
       'free_throw_missed',
+      'one_missed',
       'two_missed',
       'three_missed',
       'rebound',
@@ -3953,7 +3796,7 @@ class _Score67State extends State<Score67> {
             label:
                 '${t('period.end_named').replaceAll('{p}', periodName(state['period'] as int))} · ${t('hold')}',
             enabled: canWrite,
-            onActivate: () => command('period_end'),
+            onActivate: endPeriod,
           ),
         if (phase != 'finished')
           action(
@@ -4776,7 +4619,7 @@ class _Score67State extends State<Score67> {
       ...(state[team]['on_court'] as List? ?? []).cast<String>(),
     };
     final limit = lineupSize;
-    final revision = state['revision'], match = state['match_id'];
+    final match = state['match_id'], before = state[team]['on_court'];
     final result = await showDialog<List<String>>(
       context: navigator.currentContext!,
       builder: (context) => StatefulBuilder(
@@ -4831,7 +4674,7 @@ class _Score67State extends State<Score67> {
       ),
     );
     if (result == null || !mounted) return;
-    if (state['revision'] != revision || state['match_id'] != match) {
+    if (!unchanged(match, before, state[team]['on_court'])) {
       notify(t('error.state_changed'));
       return;
     }
@@ -5116,6 +4959,7 @@ class _Score67State extends State<Score67> {
     refreshTimer?.cancel();
     renderTimer?.cancel();
     reconnectTimer?.cancel();
+    pingTimer?.cancel();
     sender.retryTimer?.cancel();
     unawaited(wakeLock?.release().toDart);
     subscription?.cancel();

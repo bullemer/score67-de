@@ -122,6 +122,44 @@ void main() {
     );
   });
 
+  test('3x3 box score: 1-point and 2-point baskets apart from free throws', () {
+    var id = 0;
+    Map<String, dynamic> e(String type, Map<String, dynamic> data) => {
+      'id': ++id,
+      'type': type,
+      'cancelled': false,
+      'period': 1,
+      'team': 'home',
+      'variant': '3x3',
+      'player': p('a', '4'),
+      ...data,
+    };
+    final state = <String, dynamic>{
+      'sport': 'basketball',
+      'variant': '3x3',
+      'clock': {'enabled': true},
+      'home': {
+        'squad': [p('a', '4')],
+      },
+      'away': {'squad': []},
+      'events': [
+        e('score', {'points': 1}),
+        e('score', {'points': 1}),
+        e('one_missed', {}),
+        e('score', {'points': 2}),
+        e('two_missed', {}),
+        e('score', {'points': 1, 'detail': 'free_throw'}),
+      ],
+    };
+    final a = boxScore(state, 'home', null, 0).players.single;
+    expect(
+      [a.pts, a.one, a.oneAttempts, a.two, a.twoAttempts],
+      [5, 2, 3, 1, 2],
+    );
+    expect([a.ftm, a.fta, a.three], [1, 1, 0]);
+    expect(fieldGoalPercent(a), '60%');
+  });
+
   test('football box score: goals and cards, team row for unattributed', () {
     final state = <String, dynamic>{
       'sport': 'football',
@@ -169,5 +207,35 @@ void main() {
       [1, 1, 1, 2],
     );
     expect(box.minutes, isFalse, reason: 'no lineup was used');
+  });
+
+  test('an own goal counts for the team, not for the opponent who scored it', () {
+    final state = <String, dynamic>{
+      'sport': 'football',
+      'clock': {'enabled': true},
+      'home': {
+        'squad': [p('h', '7')],
+      },
+      'away': {
+        'squad': [p('a', '4')],
+      },
+      'events': [
+        {
+          'id': 1,
+          'type': 'score',
+          'team': 'home',
+          'detail': 'own_goal',
+          'period': 1,
+          'points': 1,
+          'cancelled': false,
+          'player': p('a', '4'),
+        },
+      ],
+    };
+    final home = boxScore(state, 'home', null, 0);
+    expect([for (final r in home.players) r.id], ['h']);
+    expect([home.team.goals, home.total.goals], [1, 1]);
+    final away = boxScore(state, 'away', null, 0);
+    expect([away.players.single.goals, away.total.goals], [0, 0]);
   });
 }
