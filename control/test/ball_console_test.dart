@@ -41,8 +41,9 @@ void main() {
     WidgetTester tester,
     Map<String, dynamic> state, {
     bool clockNotStarted = false,
+    Size size = const Size(844, 390),
   }) async {
-    tester.view.physicalSize = const Size(844, 390);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -78,7 +79,7 @@ void main() {
               canWrite: true,
               connected: true,
               sync: const SizedBox(),
-              onMenu: (_) {},
+              onMenu: (_) => log.add('menu'),
               onToggleClock: () => log.add('toggle'),
               clockEdit: ClockEdit(
                 seconds: 8 * 60 + 45,
@@ -443,4 +444,20 @@ void main() {
     await tester.pump();
     expect(find.text('console.flow'), findsOneWidget);
   });
+
+  for (final size in const [
+    Size(1440, 900),
+    Size(1920, 1080),
+    Size(844, 390),
+  ]) {
+    testWidgets('the menu opens from the ball console at $size', (
+      tester,
+    ) async {
+      await mount(tester, game(ball: 'home'), size: size);
+      await tester.tap(find.byKey(const ValueKey('ball-menu')));
+      await tester.pump();
+      expect(log, ['menu']);
+      expect(find.byTooltip('menu.title'), findsOneWidget);
+    });
+  }
 }

@@ -15,6 +15,7 @@ import 'ball_console.dart';
 import 'board_console.dart';
 import 'buzzer.dart';
 import 'console_view.dart';
+import 'main_menu.dart';
 import 'shot_clock.dart';
 import 'app_settings.dart';
 import 'dashboard.dart';
@@ -691,10 +692,28 @@ class _Score67State extends State<Score67> {
     if (mounted) setState(() {});
   }
 
+  /// Only a phone held upright gets the rotate screen. A desktop window or a
+  /// tablet that is taller than wide cannot be turned: it shows the console.
+  bool phonePortrait(BuildContext context) =>
+      needsRotation(MediaQuery.sizeOf(context));
+
   Widget rotateView() => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 12),
+    padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 12),
     child: Column(
       children: [
+        // The main menu stays reachable without turning the phone.
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Builder(
+            builder: (context) => IconButton(
+              key: const ValueKey('rotate-menu'),
+              tooltip: t('menu.title'),
+              onPressed: () => openMenu(context),
+              icon: const Icon(Icons.menu),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
         const Icon(Icons.screen_rotation, size: 96, color: Color(0xffb6f36e)),
         const SizedBox(height: 24),
         Text(
@@ -706,6 +725,14 @@ class _Score67State extends State<Score67> {
         action(t('landscape.enter'), lockLandscape, primary: true),
         const SizedBox(height: 12),
         action(t('team.enter_players'), openTeamPage),
+        if (basketball) ...[
+          const SizedBox(height: 12),
+          // The scoreboard view works upright: no need to turn the phone.
+          action(
+            t('view.board_upright'),
+            () => setState(() => consoleView = ConsoleView.board),
+          ),
+        ],
       ],
     ),
   );
@@ -4735,73 +4762,78 @@ class _Score67State extends State<Score67> {
   }
 
   Future<void> openMenu(BuildContext buttonContext) async {
-    final overlay =
-        Overlay.of(buttonContext).context.findRenderObject()! as RenderBox;
-    final button = buttonContext.findRenderObject()! as RenderBox;
-    final topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
-    final position = RelativeRect.fromRect(
-      Rect.fromLTWH(
-        topLeft.dx,
-        topLeft.dy + button.size.height,
-        button.size.width,
-        0,
-      ),
-      Offset.zero & overlay.size,
-    );
-    final choice = await showMenu<String>(
-      context: buttonContext,
-      position: position,
-      items: [
-        PopupMenuItem<String>(enabled: false, child: Text(widget.releaseLabel)),
-        // Other controls live in the console tabs (Team, Sharing, LED) and
-        // the 🏁 button; settings get a full page, easier in portrait.
-        // Settings live in the console's last tab (game and app settings).
-        for (final entry in [
-          ('start', Icons.home_outlined, t('menu.start')),
-          ('dashboard', Icons.dashboard_outlined, t('dashboard')),
-          state['tournament'] == true
-              ? (
-                  'tournament',
-                  Icons.emoji_events_outlined,
-                  t('tournament.title'),
-                )
-              : (
-                  'tournament_new',
-                  Icons.emoji_events_outlined,
-                  t('tournament.new'),
-                ),
-          ('viewer', Icons.visibility_outlined, t('viewer')),
+    String team(String side) =>
+        '${(state[side] as Map?)?['name'] ?? ''}'.trim();
+    final title = [
+      team('home'),
+      team('away'),
+    ].where((n) => n.isNotEmpty).join(' – ');
+    final choice = await showMainMenu(
+      buttonContext,
+      MainMenuSpec(
+        title: title.isEmpty ? 'SCORE67' : title,
+        version: widget.releaseLabel,
+        closeLabel: t('menu.close'),
+        // Other controls live in the console tabs (Team, Sharing, LED,
+        // settings) and the 🏁 button.
+        game: MenuSection(t('menu.section.game'), [
           if (admin && !tennis)
-            ('teams', Icons.groups_outlined, t('teams.editor')),
-          if (basketball && admin)
-            for (final view in ConsoleView.values)
-              (
-                'view:${view.name}',
-                view == consoleView ? Icons.check : Icons.view_quilt_outlined,
-                '${t('view.menu')}: ${t('view.${view.name}')}',
-              ),
+            MenuEntry('teams', Icons.groups_outlined, t('teams.editor')),
+          MenuEntry('viewer', Icons.visibility_outlined, t('menu.viewer')),
           if (fullscreenSupported)
             fullscreen
-                ? (
+                ? MenuEntry(
                     'fullscreen',
                     Icons.fullscreen_exit,
                     t('menu.fullscreen_exit'),
                   )
-                : ('fullscreen', Icons.fullscreen, t('menu.fullscreen')),
-          ('update', Icons.system_update_alt, t('update.title')),
-          ('exit', Icons.logout, t('menu.exit')),
-        ])
-          PopupMenuItem<String>(
-            value: entry.$1,
-            child: Row(
-              children: [
-                Icon(entry.$2),
-                const SizedBox(width: 12),
-                Text(entry.$3),
-              ],
-            ),
-          ),
-      ],
+                : MenuEntry(
+                    'fullscreen',
+                    Icons.fullscreen,
+                    t('menu.fullscreen'),
+                  ),
+        ]),
+        viewTitle: t('view.menu'),
+        viewNote: t('view.default_hint'),
+        views: [
+          if (basketball && admin)
+            for (final (view, icon) in [
+              (ConsoleView.classic, Icons.view_quilt_outlined),
+              (ConsoleView.ball, Icons.sports_basketball_outlined),
+              (ConsoleView.board, Icons.scoreboard_outlined),
+            ])
+              MenuEntry(
+                'view:${view.name}',
+                icon,
+                t('view.short.${view.name}'),
+              ),
+        ],
+        currentView: 'view:${consoleView.name}',
+        navigation: MenuSection(t('menu.section.navigation'), [
+          MenuEntry('start', Icons.home_outlined, t('menu.start')),
+          MenuEntry('dashboard', Icons.dashboard_outlined, t('dashboard')),
+          state['tournament'] == true
+              ? MenuEntry(
+                  'tournament',
+                  Icons.emoji_events_outlined,
+                  t('tournament.title'),
+                )
+              : MenuEntry(
+                  'tournament_new',
+                  Icons.emoji_events_outlined,
+                  t('tournament.new'),
+                ),
+        ]),
+        update: MenuEntry(
+          'update',
+          Icons.system_update_alt,
+          [
+            t('update.title'),
+            widget.releaseLabel.split(' ').first,
+          ].where((part) => part.isNotEmpty).join(' · '),
+        ),
+        exit: MenuEntry('exit', Icons.logout, t('menu.exit')),
+      ),
     );
     if (!mounted || choice == null) return;
     final [kind, ...] = choice.split(':');
@@ -5179,8 +5211,7 @@ class _Score67State extends State<Score67> {
                                   ])
                                 else if (liveConsole &&
                                     !boardView &&
-                                    MediaQuery.orientationOf(context) ==
-                                        Orientation.portrait)
+                                    phonePortrait(context))
                                   rotateView()
                                 else
                                   basketballConsole(),

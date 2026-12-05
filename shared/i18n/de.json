@@ -1020,5 +1020,16 @@
   "buzzer.sound_off": "🔕 Ton aus",
   "shot_reset": "Wurfuhr zurückgesetzt",
   "shot_adjust": "Wurfuhr korrigiert",
-  "shot_clock": "Wurfuhr eingestellt"
+  "shot_clock": "Wurfuhr eingestellt",
+  "view.board_upright": "Anzeigetafel – funktioniert hochkant",
+  "tournament.format.eighths": "8 Abschnitte",
+  "tournament.minutes_period": "Minuten je Abschnitt",
+  "menu.close": "Menü schließen",
+  "menu.section.game": "Dieses Spiel",
+  "menu.section.navigation": "Navigation",
+  "menu.viewer": "Viewer (Zuschauer-Link)",
+  "view.short.classic": "Klassisch",
+  "view.short.ball": "Ball",
+  "view.short.board": "Anzeigetafel",
+  "view.default_hint": "Standard festlegen: Einstellungen → Standardansicht"
 }

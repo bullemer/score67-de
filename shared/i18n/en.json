@@ -1020,5 +1020,16 @@
   "buzzer.sound_off": "🔕 Sound off",
   "shot_reset": "Shot clock reset",
   "shot_adjust": "Shot clock adjusted",
-  "shot_clock": "Shot clock set"
+  "shot_clock": "Shot clock set",
+  "view.board_upright": "Scoreboard view – works upright",
+  "tournament.format.eighths": "8 periods",
+  "tournament.minutes_period": "Minutes per period",
+  "menu.close": "Close menu",
+  "menu.section.game": "This game",
+  "menu.section.navigation": "Navigation",
+  "menu.viewer": "Viewer (spectator link)",
+  "view.short.classic": "Classic",
+  "view.short.ball": "Ball",
+  "view.short.board": "Scoreboard",
+  "view.default_hint": "Set the default in Settings → Default view"
 }

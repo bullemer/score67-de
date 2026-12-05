@@ -369,6 +369,49 @@ void main() {
     expect(find.text('error.active_scoreboard_exists'), findsOneWidget);
   });
 
+  testWidgets('create: basketball 8 × 5 in one tap', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    Map<String, dynamic>? sent;
+    await tester.pumpWidget(
+      host(
+        TournamentCreatePage(
+          t: (k) => k,
+          language: 'de',
+          clock: () => DateTime(2026, 12, 6, 9, 10),
+          navigate: (_) {},
+          savePin: (_, _) {},
+          api: (path, method, body) async {
+            if (method == 'GET') return {'teams': []};
+            sent = body;
+            throw _Refused('active_scoreboard_exists');
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('basketball'));
+    await tester.pumpAndSettle();
+    expect(find.text('tournament.format.eighths'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tournament-format-8x5')));
+    await tester.pump();
+    expect(find.text('tournament.minutes_period'), findsOneWidget);
+    for (final name in ['A', 'B', 'C']) {
+      await tester.enterText(
+        find.byKey(const ValueKey('tournament-new-team')),
+        name,
+      );
+      await tester.tap(find.byKey(const ValueKey('tournament-add-team')));
+      await tester.pump();
+    }
+    await tester.tap(find.byKey(const ValueKey('tournament-create')));
+    await tester.pumpAndSettle();
+    expect(sent!['periods'], 8);
+    expect(sent!['minutes'], 5);
+    expect(sent!['sport'], 'basketball');
+  });
+
   testWidgets('a refused start names the open game; trash it and start', (
     tester,
   ) async {

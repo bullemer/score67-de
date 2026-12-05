@@ -418,6 +418,8 @@ class BallConsoleState extends State<BallConsole> {
           children: [
             Builder(
               builder: (context) => IconButton(
+                key: const ValueKey('ball-menu'),
+                tooltip: t('menu.title'),
                 onPressed: () => c.onMenu(context),
                 icon: Icon(Icons.menu, color: ink),
               ),

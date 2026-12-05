@@ -328,7 +328,8 @@ class CreateTournament(StrictModel):
     shot_clock: ShotClock | None = None
     language: Literal["de", "en"] = "de"
     starts_at: int = Field(ge=0, le=MAX_TIME_MS)       # ms
-    periods: int = Field(default=1, ge=1, le=4)
+    # 1 running time, halves, quarters, or 8 periods (basketball youth, e.g. 8 × 5).
+    periods: Literal[1, 2, 4, 8] = 1
     minutes: int = Field(default=10, ge=1, le=60)
     break_minutes: int = Field(default=5, ge=0, le=60)
     points: TournamentPoints | None = None
@@ -1856,7 +1857,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
     def create_tournament(body: CreateTournament, request: Request, response: Response):
         now = time.time()
         name = body.name.strip()
-        if not name:
+        if not name or (body.periods > 2 and body.sport != "basketball"):
             raise HTTPException(422, "invalid_value")
         with lock, app.state.sessions() as db:
             # No require_free_device: a new tournament only plans games. Starting one of

@@ -460,7 +460,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
           setState(() {
             sport = v.first;
             variant = '5x5';
-            if (sport != 'basketball' && periods == 4) periods = 2;
+            if (sport != 'basketball' && periods > 2) periods = 2;
             // Saved teams belong to one sport.
             teams.removeWhere((t) => t['saved_team_id'] != null);
           });
@@ -513,15 +513,46 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         segments: [
           ButtonSegment(value: 1, label: Text(t('tournament.format.single'))),
           ButtonSegment(value: 2, label: Text(t('tournament.format.halves'))),
-          if (sport == 'basketball')
+          if (sport == 'basketball') ...[
             ButtonSegment(
               value: 4,
               label: Text(t('tournament.format.quarters')),
             ),
+            ButtonSegment(
+              value: 8,
+              label: Text(t('tournament.format.eighths')),
+            ),
+          ],
         ],
         selected: {periods},
         onSelectionChanged: (v) => setState(() => periods = v.first),
       ),
+      if (sport == 'basketball' && variant != '3x3')
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              // Common basketball formats in one tap (youth: 8 × 5).
+              for (final format in const [
+                [4, 10],
+                [4, 12],
+                [8, 5],
+                [2, 20],
+              ])
+                ChoiceChip(
+                  key: ValueKey('tournament-format-${format[0]}x${format[1]}'),
+                  label: Text('${format[0]} × ${format[1]}'),
+                  selected: periods == format[0] && minutes == format[1],
+                  onSelected: (_) => setState(() {
+                    periods = format[0];
+                    minutes = format[1];
+                  }),
+                ),
+            ],
+          ),
+        ),
       const SizedBox(height: 8),
       Wrap(
         spacing: 24,
@@ -533,7 +564,9 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
                   ? 'tournament.minutes_game'
                   : periods == 2
                   ? 'tournament.minutes'
-                  : 'tournament.minutes_quarter',
+                  : periods == 4
+                  ? 'tournament.minutes_quarter'
+                  : 'tournament.minutes_period',
             ),
             value: minutes,
             min: 1,
