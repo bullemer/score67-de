@@ -559,6 +559,11 @@ def apply(state, action, data, now_ms):
                 shot_run(s, now_ms)
             event.update(enabled=enabled, full_s=full, short_s=short)
         else:
+            # Reset and correction belong to a period being played: before its
+            # start (period_start sets it to full anyway), in a break or once
+            # the period's time has run out they would change nothing shown.
+            if phase != "period_running" or (c["enabled"] and elapsed(s, now_ms) >= period_ms(s)):
+                raise RuleError("invalid_transition")
             if action == "shot_reset":
                 left = integer(data.get("seconds"), 1, 99) * 1000
             else:

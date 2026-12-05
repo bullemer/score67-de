@@ -48,6 +48,7 @@ void main() {
     Map<String, dynamic> state, {
     Size size = const Size(400, 860),
     int gameLeftMs = 540000,
+    bool periodOver = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -72,6 +73,7 @@ void main() {
               clock: '09:00',
               period: 'Q1',
               running: running,
+              periodOver: periodOver,
               onStartNext: () async => true,
               onStartClock: () async => true,
               onToggleActive: (_, _) {},
@@ -196,6 +198,74 @@ void main() {
     await tap(tester, 'board-tab-1');
     expect(find.text('settings-content'), findsOneWidget);
   });
+
+  testWidgets('shot clock tenths in the last 5 seconds', (tester) async {
+    Map<String, dynamic> running(int ms) => game(
+      running: true,
+      shot: {
+        'enabled': true,
+        'full_s': 24,
+        'short_s': 14,
+        'remaining_ms': ms,
+        'running': true,
+        'started_at': now,
+      },
+    );
+    String shown() => tester
+        .widget<Text>(find.byKey(const ValueKey('board-shot-digits')))
+        .data!;
+    await mount(tester, running(4300));
+    expect(shown(), '4.3');
+    await mount(tester, running(23400));
+    expect(shown(), '24');
+    await mount(tester, running(0));
+    expect(shown(), '0');
+    expect(ShotClock.shownText(5000), '5');
+    expect(ShotClock.shownText(4999), '4.9');
+    expect(ShotClock.shownText(50), '0.0');
+  });
+
+  testWidgets('no shot clock reset once the period time is up', (tester) async {
+    await mount(tester, game(), periodOver: true);
+    await tap(tester, 'board-shot-reset-24');
+    await tap(tester, 'board-shot-reset-14');
+    await tap(tester, 'board-shot');
+    expect(find.byKey(const ValueKey('shot-preview')), findsNothing);
+    expect(log, isEmpty);
+  });
+
+  testWidgets('no shot clock reset before the period starts', (tester) async {
+    await mount(tester, {...game(), 'phase': 'break'});
+    await tap(tester, 'board-shot-reset-24');
+    expect(log, isEmpty);
+  });
+
+  for (final size in const [
+    Size(844, 390),
+    Size(740, 360),
+    Size(1180, 820),
+    Size(390, 844),
+    Size(360, 740),
+  ]) {
+    testWidgets('layout ${size.width.toInt()}x${size.height.toInt()}', (
+      tester,
+    ) async {
+      await mount(tester, game(), size: size);
+      expect(tester.takeException(), isNull);
+      if (size.width > size.height) {
+        // Landscape: buzzers and tabs sit under the display, no scrolling.
+        for (final key in ['board-buzzer-horn', 'board-tab-1', 'board-shot']) {
+          final box = tester.getRect(find.byKey(ValueKey(key)));
+          expect(box.bottom, lessThanOrEqualTo(size.height), reason: key);
+          expect(box.right, lessThanOrEqualTo(size.width / 2), reason: key);
+        }
+        await tester.tap(find.byKey(const ValueKey('board-tab-1')));
+        await tester.pump();
+        expect(find.text('settings-content'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
 
   test('3x3 defaults to 12 seconds', () {
     final config = ShotClockConfig.defaults('3x3', enabled: true);

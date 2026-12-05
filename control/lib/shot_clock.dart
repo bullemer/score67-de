@@ -50,6 +50,12 @@ class ShotClock {
   /// Whole seconds as a shot clock shows them: 23.4 s left reads "24" until
   /// the second has passed, like the clock in the hall.
   static int shownSeconds(int ms) => (ms / 1000).ceil();
+
+  /// The digits on the board: whole seconds, tenths in the last 5 s (4.3),
+  /// like the browser displays (common.mjs shotText).
+  static String shownText(int ms) => ms < 5000 && ms > 0
+      ? ((ms ~/ 100) / 10).toStringAsFixed(1)
+      : '${shownSeconds(ms)}';
 }
 
 /// Game phases in which the clocks are on screen.

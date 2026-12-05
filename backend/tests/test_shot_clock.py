@@ -62,7 +62,8 @@ def test_reset_adjust_and_period_start():
     s = run(s, "shot_reset", {"seconds": 24}, at=T0 + 14000)
     assert s["shot_clock"]["running"] is False and shot_remaining(s, T0 + 20000) == 24000
     s = run(s, "period_end", at=T0 + 15000)
-    s = run(s, "shot_adjust", {"seconds": -5}, at=T0 + 16000)
+    with pytest.raises(RuleError):   # in the break: nothing to correct
+        run(s, "shot_adjust", {"seconds": -5}, at=T0 + 16000)
     s = run(s, "period_start", at=T0 + 17000)
     assert s["shot_clock"]["remaining_ms"] == 24000 and s["shot_clock"]["running"] is False
     s = run(s, "clock_adjust", {"seconds": 30}, at=T0 + 18000)
@@ -177,3 +178,23 @@ def test_timeout_stops_the_shot_clock_too():
     assert shot_remaining(s, T0 + 60000) == 19000
     s = run(s, "clock_start", at=T0 + 70000)
     assert s["shot_clock"]["running"] and shot_remaining(s, T0 + 71000) == 18000
+
+
+def test_reset_and_adjust_only_while_the_period_is_played():
+    s = initial_state(4, 1, "basketball", shot_clock={"enabled": True})
+    for action, data in (("shot_reset", {"seconds": 14}), ("shot_adjust", {"seconds": -1})):
+        with pytest.raises(RuleError):   # before the first period
+            run(s, action, data)
+    s = run(run(s, "period_start"), "clock_start")
+    assert run(s, "shot_reset", {"seconds": 14}, T0 + 1000)["shot_clock"]["remaining_ms"] == 14000
+    # The period's minute has run out (PERIODE BEENDEN): nothing to reset.
+    late = T0 + 61_000
+    for action, data in (("shot_reset", {"seconds": 24}), ("shot_adjust", {"seconds": 1})):
+        with pytest.raises(RuleError):
+            run(s, action, data, late)
+    s = run(s, "period_end", {}, late)
+    for action, data in (("shot_reset", {"seconds": 24}), ("shot_adjust", {"seconds": 1})):
+        with pytest.raises(RuleError):   # in the break
+            run(s, action, data, late + 1000)
+    # Switching it on or off stays possible in the break.
+    assert run(s, "shot_clock", {"enabled": False}, late + 1000)["shot_clock"]["enabled"] is False
