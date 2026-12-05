@@ -353,6 +353,7 @@ def apply(state, action, data, now_ms):
         event.update(team=data["team"], count=-1 if action.endswith("_correction") else 1)
         if action == "timeout" and phase == "period_running":
             c.update(elapsed_ms=round(elapsed(s, now_ms)), running=False, started_at=None)
+            shot_pause(s, now_ms)
     elif action in ("technical_foul", "technical_foul_correction"):
         team = data.get("team")
         if not basketball or team not in ("home", "away"):
@@ -656,6 +657,9 @@ def apply(state, action, data, now_ms):
             if not event["player"].get("number"):
                 raise RuleError("player_number_required")
     normalize_clock(s, now_ms)
+    if s.get("shot_clock", {}).get("running") and not s["clock"]["running"]:
+        # Whatever stopped the game clock (timeout, ...) stops the shot clock too.
+        shot_pause(s, now_ms)
     # Store only changed fields: undoing a goal must never rewind a running clock.
     # Fields added by this action (e.g. possession) are restored to None.
     before = {key: deepcopy(state.get(key)) for key in s if state.get(key) != s[key]}
