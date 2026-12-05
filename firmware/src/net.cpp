@@ -24,7 +24,15 @@ Preferences prefs;
 WebSocketsClient socket;
 DNSServer dns;
 WebServer *portal = nullptr;
-char portalMessage[80] = "";
+char portalMessage[96] = "";
+// Reason of the last station disconnect (set from the Wi-Fi event task).
+volatile uint8_t lastReason = 0;
+
+// A wrong password shows up as one of these (some routers time out the handshake instead of refusing).
+bool authReason(uint8_t reason) {
+  return reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+         reason == WIFI_REASON_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_AUTH_EXPIRE;
+}
 
 struct Network { String ssid, pass; };
 Network networks[WIFI_SLOTS];
@@ -42,7 +50,7 @@ void loadNetworks() {
   }
 }
 
-void saveNetwork(const String &ssid, const String &pass) {
+int saveNetwork(const String &ssid, const String &pass) {
   int target = -1;
   for (int i = 0; i < WIFI_SLOTS; i++) if (networks[i].ssid == ssid) target = i;          // update
   for (int i = 0; target < 0 && i < WIFI_SLOTS; i++) if (!networks[i].ssid.length()) target = i;   // free slot
@@ -50,6 +58,21 @@ void saveNetwork(const String &ssid, const String &pass) {
   networks[target] = {ssid, pass};
   prefs.putString((String("wifi") + target + "_ssid").c_str(), ssid);
   prefs.putString((String("wifi") + target + "_pass").c_str(), pass);
+  return target;
+}
+
+// Slot -1 is the development network from secrets.h (empty in the field).
+const char *slotSsid(int slot) { return slot >= 0 ? networks[slot].ssid.c_str() : DEV_WIFI_SSID; }
+const char *slotPass(int slot) { return slot >= 0 ? networks[slot].pass.c_str() : DEV_WIFI_PASSWORD; }
+
+const char *resultText(WifiResult r) {
+  switch (r) {
+    case WifiResult::OK: return " <small>(verbunden)</small>";
+    case WifiResult::WRONG_PASSWORD: return " <small>(Passwort falsch?)</small>";
+    case WifiResult::NOT_FOUND: return " <small>(nicht gefunden)</small>";
+    case WifiResult::NO_ANSWER: return " <small>(keine Verbindung)</small>";
+    default: return "";
+  }
 }
 
 void deleteNetwork(int i) {
@@ -73,10 +96,10 @@ void portalPage() {
   String page = F("<!doctype html><html lang=de><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                   "<title>Score67 LED-Tafel</title><style>body{font-family:system-ui,sans-serif;margin:16px;max-width:420px}"
                   "button,input{font-size:18px;padding:10px;margin:4px 0;width:100%;box-sizing:border-box}"
-                  ".n{text-align:left;background:#eef;border:1px solid #99c;border-radius:6px}.m{background:#dfd;padding:8px;border-radius:6px}"
+                  ".n{text-align:left;background:#eef;border:1px solid #99c;border-radius:6px}.m{background:#dfd;padding:8px;border-radius:6px}.e{background:#fdd;padding:8px;border-radius:6px}"
                   "small{color:#666}</style><script>function fill(b){document.getElementById('s').value=b.dataset.s}</script>"
                   "</head><body><h2>Score67 LED-Tafel</h2>");
-  if (portalMessage[0]) page += String("<p class=m>") + portalMessage + "</p>";
+  if (portalMessage[0]) page += String("<p class=") + (net.status().wifiFailed ? "e>" : "m>") + htmlEscape(portalMessage) + "</p>";
   page += F("<p>Choose Score67 below. Games will be added in a future update.</p><details><summary>Intro administrator</summary>");
   if (!Intro::hasPassword()) page += F("<p>Set an admin password over USB first.</p>");
   else page += F("<form method=post action=/intro><input name=password type=password placeholder='Admin password' required maxlength=80><input name=text placeholder='INTRO TEXT (A-Z, 0-9)' required maxlength=40><label>Colour <input name=color type=color value=#00ffff></label><button>Save intro</button></form>");
@@ -89,7 +112,6 @@ void portalPage() {
     if (!ssid.length()) continue;
     page += "<button type=button class=n onclick='fill(this)' data-s='" + htmlEscape(ssid) + "'>" +
             htmlEscape(ssid) + " <small>" + WiFi.RSSI(i) + " dBm" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? ", offen" : "") + "</small></button>";
-            htmlEscape(ssid) + " <small>" + WiFi.RSSI(i) + " dBm" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? ", offen" : "") + "</small></button>";
   }
   page += F("<input id=s name=ssid placeholder='WLAN-Name' required maxlength=32><input name=pass type=text placeholder='WLAN-Passwort / Wi-Fi password' maxlength=63 autocapitalize=none autocorrect=off spellcheck=false>"
             "<button type=submit>Speichern und verbinden</button></form><form method=post action=/scan><button type=submit>Erneut suchen</button></form>");
@@ -97,7 +119,7 @@ void portalPage() {
     page += F("<h3>Gespeicherte WLANs</h3>");
     for (int i = 0; i < WIFI_SLOTS; i++)
       if (networks[i].ssid.length())
-        page += "<form method=post action=/delete><input type=hidden name=i value=" + String(i) + "><button type=submit>" + htmlEscape(networks[i].ssid) + " – löschen</button></form>";
+        page += "<form method=post action=/delete><input type=hidden name=i value=" + String(i) + "><button type=submit>" + htmlEscape(networks[i].ssid) + " – löschen" + resultText(net.result(i)) + "</button></form>";
     page += F("<form method=post action=/done><button type=submit>Fertig (Tafel verbindet sich)</button></form>");
   }
   Preferences displayPrefs;
@@ -190,6 +212,8 @@ void Net::startPortal() {
   if (st.state == NetState::PORTAL) return;
   socket.disconnect();
   socketOpen = false;
+  WiFi.disconnect();   // no station attempt hopping channels under the hotspot
+  connecting = false;
   uint8_t mac[6];
   WiFi.macAddress(mac);
   snprintf(st.apName, sizeof st.apName, "score67-%02X%02X", mac[4], mac[5]);
@@ -228,10 +252,10 @@ void Net::startPortal() {
       String ssid = portal->arg("ssid"), pass = portal->arg("pass");
       ssid.trim();
       if (!ssid.length()) { portalRedirect(); return; }
-      saveNetwork(ssid, pass);
+      int target = saveNetwork(ssid, pass);
       snprintf(portalMessage, sizeof portalMessage, "Gespeichert: %.32s. Die Tafel verbindet sich jetzt.", ssid.c_str());
       portalRedirect();
-      net.stopPortal();
+      net.stopPortal(target);
     });
     portal->on("/delete", HTTP_POST, [] { deleteNetwork(portal->arg("i").toInt()); portalMessage[0] = 0; portalRedirect(); });
     portal->on("/done", HTTP_POST, [] { portalRedirect(); net.stopPortal(); });
@@ -244,60 +268,123 @@ void Net::startPortal() {
   Serial.printf("[net] portal: hotspot %s at %s\n", st.apName, st.apIp);
 }
 
-void Net::stopPortal() {
+void Net::stopPortal(int prefer) {
   if (st.state != NetState::PORTAL) return;
   delay(300);   // let the redirect reach the phone
   dns.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   st.networks = storedNetworks();
+  st.wifiFailed = false;
+  everConnected = false;
+  preferSlot = justSaved = prefer;
+  if (prefer > -2) { fails[prefer + 1] = 0; results[prefer + 1] = WifiResult::NONE; }
+  startTrying();
+  Serial.println("[net] portal closed");
+}
+
+// Tries the stored networks from now on; see attemptFailed() for when the hotspot comes back.
+void Net::startTrying() {
   st.state = NetState::WIFI_CONNECTING;
   connecting = false;
-  slot = -2;   // nextNetwork() starts at slot 0, i.e. the network just saved when it is the first
-  Serial.println("[net] portal closed");
+  slot = -2;
+  tryingSince = millis();
+  for (auto &f : fails) f = 0;
 }
 
 void Net::portalLoop() {
   dns.processNextRequest();
   portal->handleClient();
-  // Without anyone using it, a panel that knows a network goes back to work after 5 minutes.
-  if (portal->client()) portalIdle = millis();
-  // The open control hotspot stays available until a user chooses scoreboard mode.
+  // A panel that knows a network goes back to trying it when nobody uses the hotspot for
+  // 2 minutes (power cut: the club router often boots slower than the panel).
+  if (portal->client() || WiFi.softAPgetStationNum() > 0) portalIdle = millis();
+  if ((storedNetworks() || DEV_WIFI_SSID[0]) && millis() - portalIdle > 120000) {
+    Serial.println("[net] hotspot unused for 2 min, trying the stored networks again");
+    stopPortal();
+  }
 }
 
-// Starts the next connection attempt. A scan first: of the stored networks in
-// range the strongest wins (club Wi-Fi next to a weak phone hotspot). With
-// none in range the stored networks are tried in turn anyway, since a hotspot
-// is often switched on only later. False when nothing is configured at all.
+bool Net::allFailed() const {
+  bool any = false;
+  for (int j = -1; j < WIFI_SLOTS; j++) {
+    if (!slotSsid(j)[0]) continue;
+    any = true;
+    if (fails[j + 1] < 2 && results[j + 1] != WifiResult::WRONG_PASSWORD) return false;
+  }
+  return any;
+}
+
+// The attempt on `slot` ended without a connection. Until a network has worked
+// since boot (or since the last save) the setup hotspot comes back: at once when
+// the network just saved refuses the password, otherwise once every stored network
+// failed for a minute, or after 2 minutes. A panel that was online keeps trying
+// (Wi-Fi lost during a game: the last score stays up; UP held 5 s opens the hotspot).
+void Net::attemptFailed() {
+  connecting = false;
+  uint8_t reason = lastReason;
+  WifiResult r = authReason(reason) ? WifiResult::WRONG_PASSWORD
+               : reason == WIFI_REASON_NO_AP_FOUND ? WifiResult::NOT_FOUND : WifiResult::NO_ANSWER;
+  results[slot + 1] = r;
+  if (fails[slot + 1] < 255) fails[slot + 1]++;
+  Serial.printf("[net] wifi %s failed (reason %u)\n", st.ssid, reason);
+  if (everConnected) return;
+  uint32_t trying = millis() - tryingSince;
+  bool savedWrong = slot == justSaved && r == WifiResult::WRONG_PASSWORD;
+  if (!savedWrong && !(allFailed() && trying > 60000) && trying < 120000) return;
+  startPortal();
+  st.wifiFailed = true;
+  snprintf(portalMessage, sizeof portalMessage, r == WifiResult::WRONG_PASSWORD
+           ? "Keine Verbindung mit %.32s: Passwort falsch? Bitte neu eingeben."
+           : "Keine Verbindung mit %.32s. WLAN an? Nur 2,4 GHz.", st.ssid);
+  Serial.println("[net] no stored network works: setup hotspot");
+}
+
+// Starts the next connection attempt. The network just saved goes first. Else
+// a scan: of the stored networks in range the one with the fewest failed
+// attempts wins, then the strongest (a neighbour network with an old password
+// must not block the club Wi-Fi). With none in range the stored networks are
+// tried in turn anyway, since a hotspot is often switched on only later. False
+// when nothing is configured at all.
 bool Net::nextNetwork() {
-  int best = -2, bestRssi = -1000;
-  int found = WiFi.scanNetworks(false, false, false, 200);
-  for (int i = 0; i < found; i++) {
-    String seen = WiFi.SSID(i);
+  int choice = -2;
+  if (preferSlot > -2 && slotSsid(preferSlot)[0]) choice = preferSlot;
+  preferSlot = -2;
+  bool scanned = false;
+  if (choice == -2) {
+    scanned = true;
+    int rssi[WIFI_SLOTS + 1];
+    for (auto &v : rssi) v = -1000;
+    int found = WiFi.scanNetworks(false, false, false, 200);
+    for (int i = 0; i < found; i++) {
+      String seen = WiFi.SSID(i);
+      for (int j = -1; j < WIFI_SLOTS; j++)
+        if (slotSsid(j)[0] && seen == slotSsid(j) && WiFi.RSSI(i) > rssi[j + 1]) rssi[j + 1] = WiFi.RSSI(i);
+    }
+    WiFi.scanDelete();
     for (int j = -1; j < WIFI_SLOTS; j++) {
-      const char *ssid = j >= 0 ? networks[j].ssid.c_str() : DEV_WIFI_SSID;
-      if (ssid[0] && seen == ssid && WiFi.RSSI(i) > bestRssi) { best = j; bestRssi = WiFi.RSSI(i); }
+      if (rssi[j + 1] == -1000) continue;
+      if (choice == -2 || fails[j + 1] < fails[choice + 1] ||
+          (fails[j + 1] == fails[choice + 1] && rssi[j + 1] > rssi[choice + 1])) choice = j;
     }
   }
-  WiFi.scanDelete();
-  if (best > -2) {
-    slot = best;
-  } else {
+  if (choice == -2) {
     bool any = false;
     for (int tries = 0; tries < WIFI_SLOTS + 1 && !any; tries++) {
       slot = slot + 1 > WIFI_SLOTS - 1 ? -1 : slot + 1;
-      any = (slot >= 0 ? networks[slot].ssid.c_str() : DEV_WIFI_SSID)[0] != 0;
+      any = slotSsid(slot)[0] != 0;
     }
     if (!any) return false;
+    choice = slot;
   }
-  const char *ssid = slot >= 0 ? networks[slot].ssid.c_str() : DEV_WIFI_SSID;
-  const char *pass = slot >= 0 ? networks[slot].pass.c_str() : DEV_WIFI_PASSWORD;
-  strncpy(st.ssid, ssid, sizeof st.ssid - 1);
+  slot = choice;
+  strncpy(st.ssid, slotSsid(slot), sizeof st.ssid - 1);
+  st.ssid[sizeof st.ssid - 1] = 0;
   WiFi.disconnect();
-  WiFi.begin(ssid, pass);
+  lastReason = 0;
+  WiFi.begin(slotSsid(slot), slotPass(slot));
   attemptSince = millis();
   connecting = true;
-  Serial.printf("[net] wifi %s%s ...\n", st.ssid, best > -2 ? " (strongest in range)" : "");
+  Serial.printf("[net] wifi %s%s ...\n", st.ssid, scanned ? "" : " (just saved)");
   return true;
 }
 
@@ -318,10 +405,15 @@ void Net::begin() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(false);   // we rotate through the stored networks ourselves
   WiFi.persistent(false);
-  slot = -2;
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
+    if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) lastReason = info.wifi_sta_disconnected.reason;
+  });
   // Networks saved by the setup portal come first; the development network
   // from secrets.h is the fallback (empty in the field). Nothing at all: portal.
-  startPortal();
+  // A known network is tried straight away (power cut during a game), the
+  // hotspot only comes up when none works (attemptFailed) or with UP held 5 s.
+  if (storedNetworks() || DEV_WIFI_SSID[0]) startTrying();
+  else startPortal();
   socket.onEvent(socketEvent);
   socket.setReconnectInterval(5000);
   socket.enableHeartbeat(15000, 5000, 2);
@@ -456,13 +548,22 @@ void Net::loop() {
       connecting = false;
     }
     // 15 s per network, then the next one; the hotspot may be switched on later.
-    if (!connecting || now - attemptSince > 15000) {
-      if (!nextNetwork()) startPortal();
+    // A refused password or a network not found ends the attempt early.
+    if (connecting) {
+      uint8_t reason = lastReason;
+      if (authReason(reason) || reason == WIFI_REASON_NO_AP_FOUND || now - attemptSince > 15000) attemptFailed();
     }
+    if (st.state == NetState::PORTAL) return;
+    if (!connecting && !nextNetwork()) startPortal();
     return;
   }
   if (st.state == NetState::WIFI_CONNECTING) {
     connecting = false;
+    everConnected = true;
+    justSaved = -2;
+    st.wifiFailed = false;
+    if (slot >= -1) results[slot + 1] = WifiResult::OK;
+    for (auto &f : fails) f = 0;
     Serial.printf("[net] wifi connected to %s, %s\n", st.ssid, WiFi.localIP().toString().c_str());
     st.state = st.haveToken ? NetState::OFFLINE : NetState::REGISTERING;
     nextAttempt = 0;
