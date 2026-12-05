@@ -6,6 +6,8 @@
 {%- set language = lang or og.language or 'de' -%}
 {%- set path_url = base ~ request.url.path -%}
 <meta name="description" content="{{ og_text }}">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/favicon-32.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 {% if index is defined and not index %}<meta name="robots" content="noindex">
 {% else %}<link rel="canonical" href="{{ path_url ~ ('?lang=en' if language == 'en' else '') }}">
 <link rel="alternate" hreflang="de" href="{{ path_url }}">
