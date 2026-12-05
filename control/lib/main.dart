@@ -31,6 +31,7 @@ import 'fixture_import.dart';
 import 'location_frame.dart';
 import 'box_score.dart';
 import 'led_display.dart';
+import 'clock_stepper.dart';
 import 'command_queue.dart';
 import 'tournament.dart';
 import 'final_result.dart';
@@ -2297,57 +2298,43 @@ class _Score67State extends State<Score67> {
   bool get basketballClockRunning =>
       state['clock']['running'] == true && elapsed() < periodLengthMs;
 
-  Future<void> setBasketballClock() async {
-    final input = TextEditingController(
-      text: mmss((periodLengthMs - elapsed()).clamp(0, periodLengthMs)),
+  /// The clock as the stepper sets it (null while it cannot be set): the
+  /// time left in basketball, the time played in this period in football
+  /// (up to 30 minutes of added time).
+  ClockEdit? get clockEdit {
+    if (tennis ||
+        state['phase'] != 'period_running' ||
+        state['clock']['enabled'] != true) {
+      return null;
+    }
+    final length = periodLengthMs ~/ 1000;
+    String two(int n) => n.toString().padLeft(2, '0');
+    String plain(int seconds) => '${two(seconds ~/ 60)}:${two(seconds % 60)}';
+    if (basketball) {
+      return ClockEdit(
+        seconds: ((periodLengthMs - elapsed()).clamp(0, periodLengthMs) / 1000)
+            .ceil(),
+        max: length,
+        label: t('clock_set'),
+        format: plain,
+      );
+    }
+    final start = periodStartMs(state['period'] as int) ~/ 1000;
+    return ClockEdit(
+      seconds: elapsed() ~/ 1000,
+      max: length + 30 * 60,
+      label: t('clock.set_football'),
+      // Added time as "45+02:30", like the minute shown on the console.
+      format: (seconds) => seconds > length
+          ? '${(start + length) ~/ 60}+${plain(seconds - length)}'
+          : plain(start + seconds),
     );
-    final match = state['match_id'], period = state['period'];
-    await showDialog<void>(
-      context: navigator.currentContext!,
-      builder: (context) => InputDialog(
-        scrollable: true,
-        title: Text(t('clock_set')),
-        content: TextField(
-          controller: input,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'MM:SS',
-            hintText: '04:31',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(t('cancel')),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parts = RegExp(
-                r'^(\d{1,2}):([0-5]\d)$',
-              ).firstMatch(input.text.trim());
-              final ms = parts == null
-                  ? -1
-                  : (int.parse(parts[1]!) * 60 + int.parse(parts[2]!)) * 1000;
-              if (ms < 0 || ms > periodLengthMs) {
-                notify(t('error.invalid_value'));
-                return;
-              }
-              Navigator.pop(context);
-              // The time left is absolute: only another period or game matters.
-              if (!unchanged(match, period, state['period'])) {
-                notify(t('error.state_changed'));
-                return;
-              }
-              command('clock_set', {'remaining_ms': ms});
-            },
-            child: Text(t('save')),
-          ),
-        ],
-      ),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    input.dispose();
   }
+
+  /// Opens the clock stepper of the console in use.
+  void openClock() => basketball && !classicConsole
+      ? ballKey.currentState?.openClock()
+      : consoleKey.currentState?.openClock();
 
   Widget basketballHeader() {
     final running = basketballClockRunning;
@@ -2371,9 +2358,7 @@ class _Score67State extends State<Score67> {
         const SizedBox(width: 8),
         Expanded(
           child: GestureDetector(
-            onTap: canWrite && state['phase'] == 'period_running'
-                ? setBasketballClock
-                : null,
+            onTap: canWrite && clockEdit != null ? openClock : null,
             child: Text(
               clockText(),
               style: const TextStyle(
@@ -2744,11 +2729,8 @@ class _Score67State extends State<Score67> {
           ? () => drawChoice(running: false)
           : () => command(opening!),
       onShootoutKick: (scored) => command('shootout_kick', {'scored': scored}),
-      onClockTap: () {
-        if (basketball && canWrite && phase == 'period_running') {
-          setBasketballClock();
-        }
-      },
+      clockEdit: clockEdit,
+      onAdjustClock: (seconds) => command('clock_adjust', {'seconds': seconds}),
       onUndo: last != null && canWrite ? undoVisible : null,
       onSubstitutions: editLineup,
       onAction: consoleAction,
@@ -3701,22 +3683,8 @@ class _Score67State extends State<Score67> {
           ),
         if (phase != 'finished') cancelGameButton(),
         if (phase == 'finished') afterFinalAction(primary: true),
-        if (state['clock']['enabled'] == true) ...[
-          const SizedBox(height: 8),
-          Text(t('console.clock_correct')),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final seconds in [-60, -10, 10, 60])
-                action(
-                  '${seconds > 0 ? '+' : ''}$seconds s',
-                  canWrite
-                      ? () => command('clock_adjust', {'seconds': seconds})
-                      : null,
-                ),
-            ],
-          ),
-        ],
+        if (state['clock']['enabled'] == true && phase == 'period_running')
+          action(t('clock.set_football'), canWrite ? openClock : null),
       ],
     );
   }
@@ -3813,7 +3781,7 @@ class _Score67State extends State<Score67> {
         if (phase != 'finished') cancelGameButton(),
         if (phase == 'finished') afterFinalAction(primary: true),
         if (state['clock']['enabled'] == true && phase == 'period_running')
-          action(t('clock_set'), canWrite ? setBasketballClock : null),
+          action(t('clock_set'), canWrite ? openClock : null),
       ],
     );
   }

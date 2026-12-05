@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'basketball_variant.dart';
+import 'clock_stepper.dart';
 
 /// One console action. [needsTarget] actions wait for a team or player tap.
 class ConsoleAction {
@@ -51,7 +52,14 @@ class MatchConsole extends StatefulWidget {
   final int lineupMax;
   final Widget sync;
   final void Function(BuildContext) onMenu;
-  final VoidCallback onToggleClock, onClockTap;
+  final VoidCallback onToggleClock;
+
+  /// The clock can be set (tap on it, or [MatchConsoleState.openClock]);
+  /// null while it cannot (no clock, not in a period, finished).
+  final ClockEdit? clockEdit;
+
+  /// Moves the clock by this many seconds of the shown time.
+  final void Function(int seconds)? onAdjustClock;
   final VoidCallback? onUndo;
   final void Function(String team) onSubstitutions;
 
@@ -96,7 +104,8 @@ class MatchConsole extends StatefulWidget {
     required this.sync,
     required this.onMenu,
     required this.onToggleClock,
-    required this.onClockTap,
+    this.clockEdit,
+    this.onAdjustClock,
     required this.onUndo,
     required this.onSubstitutions,
     required this.onAction,
@@ -190,6 +199,35 @@ class MatchConsoleState extends State<MatchConsole> {
 
   /// The period whose clock the user chose not to start for entries.
   int? stayClock;
+
+  /// Clock change being prepared on screen, in seconds (null = closed).
+  int? clockDelta;
+
+  bool get clockOpen => clockDelta != null && widget.clockEdit != null;
+
+  /// Opens (or closes) the clock stepper over the tab content.
+  void openClock() {
+    if (widget.clockEdit == null || !widget.canWrite) return;
+    setState(() => clockDelta = clockDelta == null ? 0 : null);
+  }
+
+  Widget clockStepper() {
+    final edit = widget.clockEdit!, delta = clockDelta!;
+    return ClockStepper(
+      label: edit.label,
+      preview: edit.preview(delta),
+      onStep: (by) => setState(() => clockDelta = edit.step(clockDelta!, by)),
+      onCancel: () => setState(() => clockDelta = null),
+      onApply: delta == 0 || !widget.canWrite
+          ? null
+          : () {
+              widget.onAdjustClock?.call(delta);
+              setState(() => clockDelta = null);
+            },
+      cancelText: t('cancel'),
+      applyText: t('clock.apply'),
+    );
+  }
 
   @override
   void dispose() {
@@ -745,18 +783,34 @@ class MatchConsoleState extends State<MatchConsole> {
               ],
             ),
             GestureDetector(
-              onTap: widget.onClockTap,
+              // Set with large plus and minus buttons: no dialog, no keyboard.
+              onTap: openClock,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(
-                  widget.clock,
-                  style: TextStyle(
-                    fontSize: 36,
-                    fontWeight: FontWeight.w900,
-                    // A paused football clock must not go unnoticed.
-                    color: widget.clockPaused ? foulTrouble : null,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.clock,
+                      style: TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w900,
+                        // A paused football clock must not go unnoticed.
+                        color: widget.clockPaused ? foulTrouble : null,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (widget.clockEdit != null && widget.canWrite)
+                      const Padding(
+                        padding: EdgeInsets.only(left: 2),
+                        child: Icon(
+                          Icons.edit,
+                          key: ValueKey('clock-edit'),
+                          size: 14,
+                          color: Colors.white54,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -1478,9 +1532,14 @@ class MatchConsoleState extends State<MatchConsole> {
           // IndexedStack keeps every tab alive, so unsaved Team edits survive
           // switching tabs.
           Expanded(
-            child: IndexedStack(
-              index: tab.clamp(0, widget.tabs.length - 1),
-              children: [for (final entry in widget.tabs) entry.$2],
+            child: Stack(
+              children: [
+                IndexedStack(
+                  index: tab.clamp(0, widget.tabs.length - 1),
+                  children: [for (final entry in widget.tabs) entry.$2],
+                ),
+                if (clockOpen) Positioned.fill(child: clockStepper()),
+              ],
             ),
           ),
         ],
