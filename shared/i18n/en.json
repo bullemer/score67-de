@@ -943,6 +943,8 @@
   "tournament.knockout.note": "Going through: {n} per group.",
   "tournament.knockout.impossible": "Not possible with this number of groups and teams.",
   "tournament.third_place": "Third place game",
+  "tournament.knockout.edit_note": "The final and the third place game can be added or changed until the first knockout game starts. They go to the end of the schedule.",
+  "tournament.knockout.started": "The knockout round has started and stays as it is.",
   "tournament.stage.qf": "Quarter-final",
   "tournament.stage.sf": "Semi-final",
   "tournament.stage.third": "Third place",
@@ -966,5 +968,6 @@
   "error.group_too_small": "Every group needs at least 2 teams (3 with only one group).",
   "final.end": "End game",
   "final.winner": "Winner: {name}",
-  "final.draw": "Draw"
+  "final.draw": "Draw",
+  "error.knockout_started": "The knockout round has already started."
 }

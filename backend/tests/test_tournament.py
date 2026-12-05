@@ -238,7 +238,13 @@ def test_knockout_plans_and_formats():
     assert tournament.knockout_error(2, [3, 3], 8, False) == "knockout_format"   # 4 per group from 3 teams
     assert tournament.knockout_error(3, [3, 3, 3], 4, False) == "knockout_format"
     assert tournament.knockout_error(2, [4, 1], 0, False) == "group_too_small"
-    assert tournament.knockout_error(1, [4], 2, True) == "knockout_format"       # no semi-finals, no third place
+    assert tournament.knockout_error(1, [3], 2, True) == "knockout_format"       # third place needs a 4th team
+    assert tournament.knockout_error(1, [4], 0, True) == "knockout_format"       # no knockout, no third place
+    assert tournament.knockout_error(4, [2, 2, 2, 2], 2, True) == "knockout_format"
+    # Only a final: third place from the tables (3rd v 4th; both runners-up).
+    assert [g["slots"] for g in tournament.knockout_plan(1, 2, True)] == [
+        [{"group": 0, "rank": 3}, {"group": 0, "rank": 4}], [{"group": 0, "rank": 1}, {"group": 0, "rank": 2}]]
+    assert [g["slots"][0] for g in tournament.knockout_plan(2, 2, True)] == [{"group": 0, "rank": 2}, {"group": 0, "rank": 1}]
     order = tournament.group_order([[0, 2, 4], [1, 3, 5]])
     assert [g for _, _, g in order] == [0, 1, 0, 1, 0, 1]
 
@@ -446,3 +452,83 @@ def test_group_correction_after_a_played_knockout_game_is_flagged(system, manual
         t = enter(client, slug, game, None, None)
         game = next(g for g in t["games"] if g["match_id"] == sf["match_id"])
         assert "conflict" not in game and {game["home"], game["away"]} == {ids["A"], ids["E"]}
+
+
+def knockout(client, slug, knockout, third_place=False):
+    return client.put(f"/api/s/{slug}/tournament", json={"knockout": knockout, "third_place": third_place})
+
+
+def test_final_and_third_place_added_to_a_running_round_robin(system):
+    _, client = system
+    # Like the 3x3 day of 05.12.: five teams, round robin, no knockout chosen.
+    slug = start(client, teams=tuple("ABCDE"))["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    assert len(t["games"]) == 10 and t["settings"]["knockout"] == 0
+    play(client, slug, t["games"][0]["match_id"], 1, 0)
+    r = knockout(client, slug, 2, True)
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert [g["stage"] for g in t["games"]] == ["group"] * 10 + ["third", "final"]
+    assert t["settings"]["knockout"] == 2 and t["settings"]["third_place"] is True
+    third, final = t["games"][10:]
+    assert third["slots"] == ["3. Gruppe A", "4. Gruppe A"] and final["slots"] == ["1. Gruppe A", "2. Gruppe A"]
+    starts = [g["scheduled_at"] for g in t["games"]]
+    assert all(b - a == 12 * 60 * 1000 for a, b in zip(starts, starts[1:]))
+    state = client.get(f"/api/s/{slug}/matches/{final['match_id']}/state").json()
+    assert state["home"]["name"] == "1. Gruppe A" and state["scheduled_at"] == final["scheduled_at"]
+    # The team named first wins: the table is A, B, C, D, E.
+    ids = {team["name"]: team["id"] for team in t["teams"]}
+    rank = {team["id"]: team["name"] for team in t["teams"]}
+    for g in t["games"][1:10]:
+        home_better = rank[g["home"]] < rank[g["away"]]
+        t = enter(client, slug, g, 2 if home_better else 0, 0 if home_better else 2)
+    third, final = t["games"][10:]
+    assert (final["home"], final["away"]) == (ids["A"], ids["B"]) and (third["home"], third["away"]) == (ids["C"], ids["D"])
+    t = enter(client, slug, third, 3, 1)
+    t = enter(client, slug, final, 0, 2)
+    assert t["podium"] == [ids["B"], ids["A"], ids["C"]]
+
+
+def test_knockout_round_changed_and_removed_until_it_starts(system):
+    _, client = system
+    slug = start(client, teams=tuple("ABCDE"), knockout=4, third_place=True)["slug"]
+    before = [g["match_id"] for g in client.get(f"/api/s/{slug}/tournament").json()["games"][10:]]
+    t = knockout(client, slug, 2).json()
+    assert [g["stage"] for g in t["games"][10:]] == ["final"] and t["settings"]["third_place"] is False
+    assert not {g["match_id"] for g in t["games"]} & set(before)
+    gone = client.get(f"/api/s/{slug}/matches/{before[0]}/state")
+    assert gone.status_code == 410
+    # The same choice again changes nothing.
+    assert [g["match_id"] for g in knockout(client, slug, 2).json()["games"]] == [g["match_id"] for g in t["games"]]
+    t = knockout(client, slug, 0).json()
+    assert [g["stage"] for g in t["games"]] == ["group"] * 10
+    assert knockout(client, slug, 8).json()["error"] == "knockout_format"        # 8 from 5 teams
+    assert client.put(f"/api/s/{slug}/tournament", json={"knockout": 3}).status_code == 422
+    # Only the organiser.
+    other = client.__class__(client.app)
+    assert knockout(other, slug, 4).status_code in (401, 403)
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_knockout_round_stays_once_a_knockout_game_started(system, manual):
+    _, client = system
+    slug, t, ids = five_team_cup(client)
+    sf1 = t["games"][10]
+    if manual:
+        enter(client, slug, sf1, 1, 0)
+    else:
+        assert command(client, slug, sf1["match_id"], "activate").status_code == 200
+        assert command(client, slug, sf1["match_id"], "period_start").status_code == 200
+    r = knockout(client, slug, 2)
+    assert r.status_code == 409 and r.json()["error"] == "knockout_started"
+    assert [g["stage"] for g in client.get(f"/api/s/{slug}/tournament").json()["games"][10:]] == ["sf", "sf", "final"]
+
+
+def test_two_groups_final_with_third_place_of_the_runners_up(system):
+    _, client = system
+    slug = start(client, teams=("A1", "B1", "A2", "B2"), groups=2, knockout=2, third_place=True)["slug"]
+    t = client.get(f"/api/s/{slug}/tournament").json()
+    third, final = t["games"][2:]
+    assert third["slots"] == ["2. Gruppe A", "2. Gruppe B"] and final["slots"] == ["1. Gruppe A", "1. Gruppe B"]
+    body = {"name": "Cup", "starts_at": int(time.time() * 1000), "teams": [{"name": n} for n in "ABC"]}
+    assert client.post("/api/tournaments", json={**body, "knockout": 2, "third_place": True}).json()["error"] == "knockout_format"
