@@ -1,6 +1,7 @@
 import 'tennis.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'basketball_variant.dart';
 import 'package:uuid/uuid.dart';
 
 import 'account.dart';
@@ -334,6 +335,8 @@ class _DashboardState extends State<Dashboard> {
       'deciding': previous?['tennis']?['deciding'] ?? 'set',
     };
     int periods = previous?['period_count'] ?? widget.periods;
+    // Basketball play mode: the next game keeps the board's last one.
+    String variant = previous?['variant'] == '3x3' ? '3x3' : '5x5';
     int minutes = previous?['period_length_min'] ?? widget.minutes;
     bool scheduled = false;
     DateTime when = DateTime.now().add(const Duration(days: 1));
@@ -364,6 +367,7 @@ class _DashboardState extends State<Dashboard> {
                       onLoaded: (f) => update(() {
                         fixture = f;
                         sport = f['sport'];
+                        variant = '5x5'; // league games are regular 5 on 5
                         final format = f['format'];
                         periods =
                             format?['period_count'] ??
@@ -401,6 +405,7 @@ class _DashboardState extends State<Dashboard> {
                     ],
                     onChanged: (value) => update(() {
                       sport = value!;
+                      variant = '5x5';
                       periods = sport == 'basketball'
                           ? widget.basketballPeriods
                           : widget.periods;
@@ -416,15 +421,37 @@ class _DashboardState extends State<Dashboard> {
                       onChanged: (k, v) => update(() => tennisFormat[k] = v),
                     ),
                   if (sport == 'basketball')
+                    BasketballVariantChoice(
+                      value: variant,
+                      t: t,
+                      onChanged: (value) => update(() {
+                        variant = value;
+                        lineup = null;
+                        periods = value == '3x3'
+                            ? threeByThreePeriods
+                            : widget.basketballPeriods;
+                        minutes = value == '3x3'
+                            ? threeByThreeMinutes
+                            : widget.basketballMinutes;
+                      }),
+                    ),
+                  if (sport == 'basketball')
                     Wrap(
                       spacing: 8,
                       children: [
-                        for (final format in [
-                          [4, 10],
-                          [4, 12],
-                          [8, 5],
-                          [2, 20],
-                        ])
+                        for (final format
+                            in variant == '3x3'
+                                ? const [
+                                    [1, 10],
+                                    [1, 12],
+                                    [2, 7],
+                                  ]
+                                : const [
+                                    [4, 10],
+                                    [4, 12],
+                                    [8, 5],
+                                    [2, 20],
+                                  ])
                           ChoiceChip(
                             label: Text('${format[0]} × ${format[1]}'),
                             selected:
@@ -540,11 +567,14 @@ class _DashboardState extends State<Dashboard> {
                     'period_count': periods,
                     'period_length_min': minutes,
                   },
+                  if (sport == 'basketball') 'basketball_variant': variant,
                   // The next game keeps the team's format (players on the field),
                   // unless the imported game suggests one.
                   if (lineup != null)
                     'lineup_size': lineup
                   else if (previous?['sport'] == sport &&
+                      (previous?['variant'] ?? '5x5') ==
+                          (sport == 'basketball' ? variant : '5x5') &&
                       previous?['lineup_size'] != null)
                     'lineup_size': previous!['lineup_size'],
                   if (fixture != null) ...{
@@ -611,7 +641,7 @@ class _DashboardState extends State<Dashboard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '${t(game['sport'] ?? 'football')} · ${t('games.$status')}',
+            '${t(game['sport'] ?? 'football')}${game['variant'] == '3x3' ? ' ${t('basketball.variant.3x3')}' : ''} · ${t('games.$status')}',
             style: TextStyle(
               color: status == 'running'
                   ? const Color(0xffb6f36e)

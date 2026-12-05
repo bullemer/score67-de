@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'basketball_variant.dart';
 import 'match_console.dart';
 
 /// Basketball console built around who has the ball.
@@ -92,6 +93,7 @@ class BallConsoleState extends State<BallConsole> {
       deferred = null;
     }
   }
+
   String t(String key) => c.t(key);
   String? get ball => s['possession'] as String?;
   String get shownTeam => shown ?? ball ?? 'home';
@@ -136,19 +138,35 @@ class BallConsoleState extends State<BallConsole> {
     );
   }
 
-  /// Most frequent first: the two top rows (2 and 3 points) are larger.
+  /// Most frequent first: the two top rows (2 and 3 points; in 3x3 1 and
+  /// 2 points) are larger.
   List<List<BallAction>> get rows => [
-    [
-      BallAction('2pt', t('ball.made2'), const Color(0xff2563eb)),
-      BallAction('miss2', t('ball.miss2'), grey),
-    ],
-    [
-      BallAction('3pt', t('ball.made3'), const Color(0xfff97316)),
-      BallAction('miss3', t('ball.miss3'), grey),
-    ],
-    [
-      BallAction('ft_hit', t('ball.made1'), green),
-      BallAction('ft_miss', t('ball.miss1'), grey),
+    if (isThreeByThree(s)) ...[
+      [
+        BallAction('1pt', t('ball.fg1'), const Color(0xff2563eb)),
+        BallAction('miss1', t('ball.fg1_miss'), grey),
+      ],
+      [
+        BallAction('2pt', t('ball.made2'), const Color(0xfff97316)),
+        BallAction('miss2', t('ball.miss2'), grey),
+      ],
+      [
+        BallAction('ft_hit', t('ball.ft'), green),
+        BallAction('ft_miss', t('ball.ft_miss'), grey),
+      ],
+    ] else ...[
+      [
+        BallAction('2pt', t('ball.made2'), const Color(0xff2563eb)),
+        BallAction('miss2', t('ball.miss2'), grey),
+      ],
+      [
+        BallAction('3pt', t('ball.made3'), const Color(0xfff97316)),
+        BallAction('miss3', t('ball.miss3'), grey),
+      ],
+      [
+        BallAction('ft_hit', t('ball.made1'), green),
+        BallAction('ft_miss', t('ball.miss1'), grey),
+      ],
     ],
     [
       BallAction('foul', t('console.foul'), red),
