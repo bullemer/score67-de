@@ -50,6 +50,7 @@ The `state` object is the same public state the spectator page and OBS overlay u
 - `sport` (`football` / `basketball`), `phase` (`pre_game`, `period_running`, `break`, `finished`, `no_match`), `period`, `period_count`, `period_length_min`, `overtime_length_min`.
 - `clock`: `enabled`, `direction` (`up`/`down`), `running`, `started_at` (server ms), `elapsed_ms`. Compute the displayed time locally: `elapsed = elapsed_ms + (running ? now_server - started_at : 0)`, with `now_server` derived from `server_now` plus local elapsed time since the message arrived. Basketball counts down from the period length (overtime: `overtime_length_min`).
 - `possession` (basketball arrow): `home`, `away` or `null`.
+- `shot_clock` (basketball, only when the game has one): `enabled`, `full_s` (24, 3x3: 12), `short_s` (14, 3x3: 12), `remaining_ms`, `running`, `started_at` (server ms). Left at `now_server`: `remaining_ms - (running ? now_server - started_at : 0)`, floored at 0. It runs and stops with the game clock and is reset to `full_s` at each period start. Show it only during a period while the game clock has at least as much time left (FIBA: switched off after that) — the compact feed's `shot` already applies this. Controllers change it with the commands `shot_reset` `{seconds}`, `shot_adjust` `{seconds: -99..99}` and `shot_clock` `{enabled, full_s?, short_s?}`; a new game gets one with `shot_clock: {enabled, full_s?, short_s?}` in the create request (scoreboard, game, tournament).
 
 Personal fouls, lineups and other controller-only data are not included.
 
@@ -88,7 +89,8 @@ The same `device_key` again returns a **new token** (the old one stops working) 
   "home":  {"short": "HOM", "score": 34, "color": "#c8102e", "fouls": 3, "red_cards": null},
   "guest": {"short": "GUE", "score": 32, "color": "#1d4ed8", "fouls": 2, "red_cards": null},
   "possession": "home",
-  "clock": {"visible": true, "running": true, "direction": "down", "ms": 512000, "at": 1791207360000}
+  "clock": {"visible": true, "running": true, "direction": "down", "ms": 512000, "at": 1791207360000},
+  "shot":  {"visible": true, "running": true, "ms": 17400, "at": 1791207360000}
 }
 ```
 
@@ -96,6 +98,7 @@ The same `device_key` again returns a **new token** (the old one stops working) 
 - `seq` increases; drop messages with a lower `seq` than the last one processed.
 - `period`: short ASCII label made by the server — `Q1`–`Q4` (4 periods), `H1`/`H2` (halves), `5/8` (other formats), `OT1` (overtime), empty before kickoff.
 - `clock.ms` is the value shown at `server_now`: basketball counts **down** the period, football counts **up** across halves (2nd half starts at 45:00 for 2 × 45). While `running`, the device adds/subtracts its own elapsed time since the message arrived; no NTP needed. `{"visible": false}` before kickoff or without time keeping.
+- `shot`: the basketball shot clock in the same shape as `clock` (always counting down, `ms` = left at `server_now`). `{"visible": false}` without a shot clock, outside a period, or once the game clock has less time left than the shot clock. Firmware that does not know `shot` ignores it.
 - `fouls`: basketball team fouls when the game counts team fouls, else `null`; `red_cards` for football.
 
 ### Status (device → server)

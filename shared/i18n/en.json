@@ -980,5 +980,10 @@
   "one_missed": "1-pointer missed",
   "console.1pt": "1 POINT",
   "clock.apply": "Apply",
-  "clock.set_football": "Set clock"
+  "clock.set_football": "Set clock",
+  "buzzer.sound_on": "🔔 Sound on (buzzer)",
+  "buzzer.sound_off": "🔕 Sound off",
+  "shot_reset": "Shot clock reset",
+  "shot_adjust": "Shot clock adjusted",
+  "shot_clock": "Shot clock set"
 }
