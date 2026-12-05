@@ -2,6 +2,7 @@ import 'tennis.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'basketball_variant.dart';
+import 'shot_clock.dart';
 import 'package:uuid/uuid.dart';
 
 import 'account.dart';
@@ -337,6 +338,15 @@ class _DashboardState extends State<Dashboard> {
     int periods = previous?['period_count'] ?? widget.periods;
     // Basketball play mode: the next game keeps the board's last one.
     String variant = previous?['variant'] == '3x3' ? '3x3' : '5x5';
+    // Shot clock: the next game keeps the board's last setting.
+    final previousShot = ShotClock.of(previous);
+    ShotClockConfig shot = previousShot == null
+        ? ShotClockConfig.defaults(variant)
+        : ShotClockConfig(
+            enabled: true,
+            fullS: previousShot.fullS,
+            shortS: previousShot.shortS,
+          );
     int minutes = previous?['period_length_min'] ?? widget.minutes;
     bool scheduled = false;
     DateTime when = DateTime.now().add(const Duration(days: 1));
@@ -420,12 +430,16 @@ class _DashboardState extends State<Dashboard> {
                       t: t,
                       onChanged: (k, v) => update(() => tennisFormat[k] = v),
                     ),
-                  if (sport == 'basketball')
+                  if (sport == 'basketball') ...[
                     BasketballVariantChoice(
                       value: variant,
                       t: t,
                       onChanged: (value) => update(() {
                         variant = value;
+                        shot = ShotClockConfig.defaults(
+                          value,
+                          enabled: shot.enabled,
+                        );
                         lineup = null;
                         periods = value == '3x3'
                             ? threeByThreePeriods
@@ -435,6 +449,12 @@ class _DashboardState extends State<Dashboard> {
                             : widget.basketballMinutes;
                       }),
                     ),
+                    ShotClockSetup(
+                      value: shot,
+                      t: t,
+                      onChanged: (v) => update(() => shot = v),
+                    ),
+                  ],
                   if (sport == 'basketball')
                     Wrap(
                       spacing: 8,
@@ -568,6 +588,8 @@ class _DashboardState extends State<Dashboard> {
                     'period_length_min': minutes,
                   },
                   if (sport == 'basketball') 'basketball_variant': variant,
+                  if (sport == 'basketball' && shot.enabled)
+                    'shot_clock': shot.toJson(),
                   // The next game keeps the team's format (players on the field),
                   // unless the imported game suggests one.
                   if (lineup != null)

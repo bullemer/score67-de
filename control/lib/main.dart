@@ -12,6 +12,10 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'account.dart';
 import 'saved_teams.dart';
 import 'ball_console.dart';
+import 'board_console.dart';
+import 'buzzer.dart';
+import 'console_view.dart';
+import 'shot_clock.dart';
 import 'app_settings.dart';
 import 'dashboard.dart';
 import 'active_games.dart';
@@ -109,6 +113,9 @@ class _Score67State extends State<Score67> {
   String draftSport = 'football';
   // Basketball play mode of a new game: '5x5' or '3x3'.
   String draftVariant = '5x5';
+
+  /// Shot clock of the game being created (basketball; off by default).
+  ShotClockConfig draftShot = const ShotClockConfig();
   final draftTennis = <String, dynamic>{
     'category': 'women',
     'best_of': 3,
@@ -170,27 +177,81 @@ class _Score67State extends State<Score67> {
   int ledTicks = 0;
   final consoleKey = GlobalKey<MatchConsoleState>();
   final ballKey = GlobalKey<BallConsoleState>();
+  final boardKey = GlobalKey<BoardConsoleState>();
 
-  /// Basketball: the classic console (action buttons right, both teams left)
-  /// is the default; the one built around ball possession is chosen in the
-  /// ☰ menu and kept per browser.
-  bool classicConsole = savedClassicConsole();
-  static bool savedClassicConsole() {
+  /// Basketball has three consoles ([ConsoleView]): classic (the default),
+  /// ball console and scoreboard. The default is chosen in the settings tab
+  /// and kept per browser; the ☰ menu switches the view for the moment.
+  ConsoleView defaultView = savedConsoleView();
+  late ConsoleView consoleView = defaultView;
+  bool get classicConsole => consoleView == ConsoleView.classic;
+  static ConsoleView savedConsoleView() {
     try {
-      return web.window.localStorage.getItem('score67-console') != 'ball';
+      return consoleViewFrom(web.window.localStorage.getItem(consoleViewKey));
     } catch (_) {
-      return true;
+      return ConsoleView.classic;
     }
   }
 
-  void setClassicConsole(bool classic) {
-    setState(() => classicConsole = classic);
+  void setDefaultView(ConsoleView view) {
+    setState(() => defaultView = consoleView = view);
     try {
-      web.window.localStorage.setItem(
-        'score67-console',
-        classic ? 'classic' : 'ball',
-      );
+      web.window.localStorage.setItem(consoleViewKey, view.name);
     } catch (_) {}
+  }
+
+  /// Automatic buzzers of this phone (shot clock and period end).
+  BuzzerSettings buzzer = savedBuzzer();
+  static const buzzerKey = 'score67-buzzer';
+  static BuzzerSettings savedBuzzer() {
+    try {
+      return BuzzerSettings.decode(web.window.localStorage.getItem(buzzerKey));
+    } catch (_) {
+      return const BuzzerSettings();
+    }
+  }
+
+  void setBuzzer(BuzzerSettings value) {
+    setState(() => buzzer = value);
+    try {
+      web.window.localStorage.setItem(buzzerKey, value.encode());
+    } catch (_) {}
+  }
+
+  final buzzerWatch = BuzzerWatch();
+
+  /// Sounds the automatic buzzers when the shot clock or the game clock runs
+  /// out on this controller (called with every screen refresh).
+  void checkBuzzers() {
+    if (!admin || !basketball || state['match_id'] == null) return;
+    final key = '${state['match_id']}:${state['period']}';
+    final clockOn =
+        state['clock']['enabled'] == true && state['phase'] == 'period_running';
+    final gameLeft = clockOn ? periodLengthMs - elapsed() : 0;
+    final shot = ShotClock.of(state);
+    if (shot != null) {
+      final expired = buzzerWatch.expired(
+        'shot:$key',
+        shot.remainingAt(now),
+        shot.running,
+      );
+      if (expired &&
+          buzzer.enabled &&
+          buzzer.shotEnd != null &&
+          shotClockShown(state, now, gameLeft + 1000)) {
+        playBuzzer(buzzer.shotEnd!);
+      }
+    }
+    if (clockOn) {
+      final expired = buzzerWatch.expired(
+        'game:$key',
+        gameLeft,
+        state['clock']['running'] == true,
+      );
+      if (expired && buzzer.enabled && buzzer.periodEnd != null) {
+        playBuzzer(buzzer.periodEnd!);
+      }
+    }
   }
 
   Timer? refreshTimer, renderTimer, reconnectTimer, pingTimer;
@@ -361,6 +422,7 @@ class _Score67State extends State<Score67> {
         });
         renderTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
           if (mounted) setState(() {});
+          if (mounted) checkBuzzers();
           sendLed();
         });
       }
@@ -821,6 +883,8 @@ class _Score67State extends State<Score67> {
     Map<String, dynamic>? data,
   ]) {
     if (!(tappable(action) ? canTap : canWrite)) return Future.value(null);
+    // Browsers only play sound after a tap: the automatic buzzers need it.
+    unlockBuzzer();
     if (action == 'clock_stop') {
       // The clock stops where the scorer saw it, however late the tap arrives.
       data = {...?data, 'elapsed_ms': elapsed()};
@@ -944,6 +1008,8 @@ class _Score67State extends State<Score67> {
             'period_length_min': draftMinutes,
             'lineup_size': draftLineup,
             if (draftSport == 'basketball') 'basketball_variant': draftVariant,
+            if (draftSport == 'basketball' && draftShot.enabled)
+              'shot_clock': draftShot.toJson(),
           },
           'location': draftLocation,
           'description': draftDescription.text.trim().isEmpty
@@ -1755,6 +1821,10 @@ class _Score67State extends State<Score67> {
               ? null
               : (variant) => setState(() {
                   draftVariant = variant;
+                  draftShot = ShotClockConfig.defaults(
+                    variant,
+                    enabled: draftShot.enabled,
+                  );
                   if (variant == '3x3') {
                     draftPeriods = threeByThreePeriods;
                     draftMinutes = threeByThreeMinutes;
@@ -1764,6 +1834,11 @@ class _Score67State extends State<Score67> {
                     lineupInput.text = '5';
                   }
                 }),
+        ),
+        ShotClockSetup(
+          value: draftShot,
+          t: t,
+          onChanged: busy ? null : (v) => setState(() => draftShot = v),
         ),
         const SizedBox(height: 12),
       ],
@@ -2332,9 +2407,11 @@ class _Score67State extends State<Score67> {
   }
 
   /// Opens the clock stepper of the console in use.
-  void openClock() => basketball && !classicConsole
-      ? ballKey.currentState?.openClock()
-      : consoleKey.currentState?.openClock();
+  void openClock() => switch (basketball ? consoleView : ConsoleView.classic) {
+    ConsoleView.ball => ballKey.currentState?.openClock(),
+    ConsoleView.board => boardKey.currentState?.openClock(),
+    ConsoleView.classic => consoleKey.currentState?.openClock(),
+  };
 
   Widget basketballHeader() {
     final running = basketballClockRunning;
@@ -2771,6 +2848,34 @@ class _Score67State extends State<Score67> {
         (t('console.settings_tab'), settingsTab()),
       ],
     );
+    if (basketball && consoleView == ConsoleView.board) {
+      return BoardConsole(
+        key: boardKey,
+        base: console,
+        now: () => now,
+        gameRemainingMs: () =>
+            (periodLengthMs - elapsed()).clamp(0, periodLengthMs),
+        onAdjustScore: (team, delta) =>
+            command('score_adjust', {'team': team, 'delta': delta}),
+        onAdjustFoul: (team, delta) {
+          if (delta > 0) {
+            consoleAction('foul', team, null);
+          } else {
+            command(
+              state['foul_mode'] == 'team'
+                  ? 'team_foul_correction'
+                  : 'personal_foul_correction',
+              {'team': team},
+            );
+          }
+        },
+        onShot: (action, data) => command(action, data),
+        onBuzzer: (sound) {
+          unlockBuzzer();
+          playBuzzer(sound);
+        },
+      );
+    }
     if (!ballView) return console;
     return BallConsole(
       key: ballKey,
@@ -3416,6 +3521,10 @@ class _Score67State extends State<Score67> {
     'clock_stop',
     'clock_set',
     'clock_adjust',
+    // Shot clock resets happen every possession: kept out of the game flow.
+    'shot_reset',
+    'shot_adjust',
+    'shot_clock',
     'squad',
     'settings',
     'overlay',
@@ -4238,6 +4347,106 @@ class _Score67State extends State<Score67> {
           onSave: saveFormat,
           onReset: () => setState(() => syncSettings(force: true)),
         ),
+        if (basketball) ...[
+          settingsCard(t('view.default'), [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final view in ConsoleView.values)
+                  ChoiceChip(
+                    key: ValueKey('default-view-${view.name}'),
+                    label: Text(t('view.${view.name}')),
+                    selected: defaultView == view,
+                    onSelected: (_) => setDefaultView(view),
+                  ),
+              ],
+            ),
+            Text(
+              t('view.default.note'),
+              style: const TextStyle(fontSize: 13, color: Color(0xffb5c2d4)),
+            ),
+          ]),
+          settingsCard(t('shot.title'), [
+            ShotClockSetup(
+              key: const ValueKey('settings-shot-clock'),
+              value: () {
+                final shot = ShotClock.of(state);
+                return shot == null
+                    ? ShotClockConfig.defaults(
+                        isThreeByThree(state) ? '3x3' : '5x5',
+                      )
+                    : ShotClockConfig(
+                        enabled: true,
+                        fullS: shot.fullS,
+                        shortS: shot.shortS,
+                      );
+              }(),
+              t: t,
+              onChanged: canTap
+                  ? (v) => command('shot_clock', {
+                      'enabled': v.enabled,
+                      'full_s': v.fullS,
+                      'short_s': v.shortS,
+                    })
+                  : null,
+            ),
+          ]),
+          settingsCard(t('buzzer.title'), [
+            SwitchListTile(
+              key: const ValueKey('buzzer-enabled'),
+              contentPadding: EdgeInsets.zero,
+              title: Text(t('buzzer.enabled')),
+              subtitle: Text(
+                t('buzzer.enabled.note'),
+                style: const TextStyle(color: Color(0xffb5c2d4)),
+              ),
+              value: buzzer.enabled,
+              onChanged: (v) => setBuzzer(buzzer.copyWith(enabled: v)),
+            ),
+            for (final (label, value, set) in [
+              (
+                t('buzzer.shot_end'),
+                buzzer.shotEnd,
+                (BuzzerSound? v) => buzzer.copyWith(shotEnd: () => v),
+              ),
+              (
+                t('buzzer.period_end'),
+                buzzer.periodEnd,
+                (BuzzerSound? v) => buzzer.copyWith(periodEnd: () => v),
+              ),
+            ]) ...[
+              const SizedBox(height: 6),
+              Text(label),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final sound in <BuzzerSound?>[
+                    null,
+                    ...BuzzerSound.values,
+                  ])
+                    ChoiceChip(
+                      label: Text(
+                        sound == null
+                            ? t('buzzer.off')
+                            : t('buzzer.${sound.name}'),
+                      ),
+                      selected: value == sound,
+                      onSelected: buzzer.enabled
+                          ? (_) {
+                              setBuzzer(set(sound));
+                              if (sound != null) {
+                                unlockBuzzer();
+                                playBuzzer(sound);
+                              }
+                            }
+                          : null,
+                    ),
+                ],
+              ),
+            ],
+          ]),
+        ],
         if (basketball)
           settingsCard(t('foul.mode'), [
             Wrap(
@@ -4517,11 +4726,12 @@ class _Score67State extends State<Score67> {
           if (admin && !tennis)
             ('teams', Icons.groups_outlined, t('teams.editor')),
           if (basketball && admin)
-            (
-              'view',
-              Icons.swap_horiz,
-              t(classicConsole ? 'ball.view_new' : 'ball.view_classic'),
-            ),
+            for (final view in ConsoleView.values)
+              (
+                'view:${view.name}',
+                view == consoleView ? Icons.check : Icons.view_quilt_outlined,
+                '${t('view.menu')}: ${t('view.${view.name}')}',
+              ),
           ('update', Icons.system_update_alt, t('update.title')),
           ('exit', Icons.logout, t('menu.exit')),
         ])
@@ -4545,7 +4755,9 @@ class _Score67State extends State<Score67> {
       case 'tournament_new':
         navigate('/tournament/new');
       case 'view':
-        setClassicConsole(!classicConsole);
+        setState(
+          () => consoleView = ConsoleView.values.byName(choice.split(':')[1]),
+        );
       case 'teams':
         setState(() => teamsOpen = true);
       case 'update':
