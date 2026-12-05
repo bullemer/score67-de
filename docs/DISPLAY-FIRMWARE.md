@@ -79,7 +79,8 @@ Erneute Registrierung mit **demselben** Schlüssel (z. B. Token verloren): neues
 - Oben (y 1–5): Heim-Kürzel links, Gast-Kürzel rechts, 3×5-Schrift, max. 3 Zeichen (Teamfarbe).
 - Mitte (y 9–22): Spielstand in 10×14-Ziffern mit Doppelpunkt; ab 100 Punkten 8×14-Ziffern.
 - Unten (y 26–30): Uhr mittig, links die Periode (`period`, z. B. Q3, H2, 5/8, OT1), rechts optional Teamfouls.
-- Farben: Kürzel in Teamfarbe (zu dunkle Farben aufhellen), Spielstand amber, Uhr grün, gestoppt gelb.
+- Shotclock (Basketball, Feld `shot`, ab Firmware 0.2.10): rot in 5×7-Ziffern oben mittig (y 0–6), ganze Sekunden, unter 5 s Zehntel, bei 0 „0“; der Ballbesitz-Pfeil steht dann links bzw. rechts daneben. Läuft sie auf 0, blinkt die 0 drei Sekunden (4 Hz) – die Tafel hat keinen Summer; eine bei 0 gestoppte Shotclock leuchtet ruhig.
+- Farben: Kürzel in Teamfarbe (zu dunkle Farben aufhellen), Spielstand amber, Uhr grün, gestoppt gelb, Shotclock rot.
 - Doppelpuffer der DMA-Bibliothek; neu zeichnen bei jeder Nachricht, jede Sekunde für die Uhr, **unter einer Minute (Basketball) zehnmal pro Sekunde** für Zehntel.
 
 **Referenz:** Layout, Farben und die Pixelschriften (3×5, 5×7, 10×14, 8×14) sind in `backend/score67/static/led.mjs` umgesetzt; die LED-Vorschau `/s/<code>/led` zeigt jedes Spiel genau so. `fonts.h` der Firmware wird aus denselben Bitmaps erzeugt.
@@ -117,6 +118,10 @@ Senden: Konsole → Tab **LED** (`POST /api/s/<code>/led/message`, Stopp per `DE
 ### Panelgrößen
 
 Das Layout ist pro Panelgröße in der Firmware festgelegt; der Server schickt nur Daten, nie Pixel. Tabellen (`kind: "table"`) nutzen die ganze Fläche (64×32, 64×64, 128×64); alles andere zeichnet 64×32, auf 64 px hohen Tafeln mittig oder im eigenen großen Layout. Die Tafel meldet ihre Größe im Status (`{"panel": "64x32", …}`). Für eine weitere Größe (z. B. 128×64 aus 2×2 Panels) kommen ein eigenes Layout in `led.mjs` und der Firmware dazu – Feed und App bleiben gleich.
+
+### Layout 64 px hoch (64×64, 128×64, 2×2)
+
+Eigenes großes Layout (Firmware `renderFeed`, Referenz `led.mjs` `renderTall`, pixelgleich geprüft mit `tools/compare.mjs`): Kürzel doppelt groß (y 3–12), dazwischen die Shotclock doppelt groß in Rot (Zehntel nur auf 128 px Breite, auf 64 px ganze Sekunden), Ballbesitz y 15, Spielstand 3×/2× (y 17 bzw. 20), Periode und Teamfouls y 46, Uhr doppelt groß y 52.
 
 ### Uhr
 

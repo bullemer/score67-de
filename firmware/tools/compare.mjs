@@ -61,6 +61,28 @@ for (const [w, h] of [[64, 32], [64, 64], [128, 64]]) {
 cases.table_one_page = [game({msg: {...standings, sections: [{title: 'TABELLE', rows: standings.sections[1].rows}]}}), 0, 64, 32];
 cases.table_expired = [game({msg: {...standings, ms: 1000}}), 1500, 64, 32];
 
+// Shot clock (basketball): running, tenths, 0 (blinking, stopped), hidden, with
+// fouls and possession, on 64×32 and the 64 px high layouts.
+const shot = (ms, running = true, visible = true) => ({shot: {visible, running, ms, at: 1}});
+for (const [w, h] of [[64, 32], [64, 64], [128, 64]]) {
+  const s = `${w}x${h}`;
+  cases[`shot_running_${s}`] = [game(shot(24000)), 1500, w, h];
+  cases[`shot_tenths_${s}`] = [game({...shot(4800), possession: 'away'}), 1234, w, h];
+  cases[`shot_zero_blink_on_${s}`] = [game(shot(2000)), 2100, w, h];
+  cases[`shot_zero_blink_off_${s}`] = [game(shot(2000)), 2300, w, h];
+  cases[`shot_zero_stopped_${s}`] = [game(shot(0, false)), 9000, w, h];
+  cases[`shot_hidden_${s}`] = [game(shot(14000, true, false)), 0, w, h];
+  cases[`shot_stopped_fouls_${s}`] = [game({...shot(14000, false), home: {...home, fouls: 6}, guest: {...guest, fouls: 9}, possession: 'away'}), 0, w, h];
+  cases[`shot_single_digit_scores_${s}`] = [game({...shot(9000), home: {...home, score: 4}, guest: {...guest, score: 7}}), 0, w, h];
+  cases[`shot_football_ignored_${s}`] = [game({...shot(24000), sport: 'football', possession: null, clock: {visible: true, running: true, direction: 'up', ms: 2700000}}), 0, w, h];
+  if (h === 64) {
+    cases[`tall_no_shot_${s}`] = [game(), 3000, w, h];
+    cases[`tall_finished_${s}`] = [game({phase: 'finished', clock: {visible: false}}), 0, w, h];
+    cases[`tall_three_digits_${s}`] = [game({home: {...home, score: 102}, guest: {...guest, score: 99}}), 0, w, h];
+    cases[`tall_identify_${s}`] = [game({identify: true, ...shot(20000)}), 100, w, h];
+  }
+}
+
 let failed = 0;
 for (const [name, [feed, sinceMs, width = 64, height = 32]] of Object.entries(cases)) {
   const file = join(dir, `${name}.json`);

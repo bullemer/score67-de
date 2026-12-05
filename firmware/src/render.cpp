@@ -112,15 +112,42 @@ void clockText(long ms, bool down, char *out) {
   snprintf(out, 12, "%02ld:%02ld", seconds / 60, seconds % 60);
 }
 
-void drawClock(Canvas &c, const char *value, int y, uint32_t color) {
+int clockWidth(const char *value) {
   int width = -1;
   for (const char *p = value; *p; p++) width += (*p >= '0' && *p <= '9') ? 6 : 2;
-  int x = jsRound((W - width) / 2.0);
-  for (const char *p = value; *p; p++) {
+  return width;
+}
+
+// Returns the left edge; `on` false draws nothing (blinking), same position.
+int drawClock(Canvas &c, const char *value, int y, uint32_t color, bool on = true) {
+  const int left = jsRound((W - clockWidth(value)) / 2.0);
+  int x = left;
+  for (const char *p = value; *p && on; p++) {
     if (*p >= '0' && *p <= '9') { glyph(c, FONT_CLOCK[*p - '0'], 7, 5, x, y, color); x += 6; }
     else if (*p == ':') { c.set(x, y + 2, color); c.set(x, y + 4, color); x += 2; }
     else { c.set(x, y + 6, color); x += 2; }
   }
+  return left;
+}
+
+// Shot clock: whole seconds, tenths below 5 s, "0" at the end (led.mjs shotText).
+void shotText(long ms, bool tenths, char *out) {
+  if (ms <= 0) { snprintf(out, 12, "0"); return; }
+  if (tenths && ms < 5000) { snprintf(out, 12, "%ld.%ld", ms / 1000, (ms % 1000) / 100); return; }
+  snprintf(out, 12, "%ld", ms / 1000);
+}
+
+// The shot clock as shown sinceMs after the feed (led.mjs shotShown): false if
+// none. Stops at 0 and blinks there for 3 s; a clock stopped at 0 stays lit.
+bool shotShown(const Feed &feed, long sinceMs, bool tenths, char *text, bool &on) {
+  const FeedClock &s = feed.shot;
+  if (!s.visible || strcmp(feed.sport, "basketball") || !strcmp(feed.phase, "finished")) return false;
+  long ms = s.running ? s.ms - sinceMs : s.ms;
+  if (ms < 0) ms = 0;
+  long over = s.running ? sinceMs - s.ms : -1;
+  on = !(s.running && over >= 0 && over < 3000 && (over / 250) % 2 == 1);
+  shotText(ms, tenths, text);
+  return true;
 }
 
 void drawScore(Canvas &c, int value, int rightEdge, int leftStart, bool narrow) {
@@ -359,6 +386,10 @@ void renderFeed(Canvas &c, const Feed &feed, long sinceMs) {
     big(c, guest.shortName, w - 1 - (codePoints(guest.shortName) * 8 - 2), 3, readable(guest.color));
     for (int i = 0; i < home.redCards && i < 3; ++i) for (int y = 16; y < 20; ++y) c.set(2 + i * 3, y, COLOR_RED);
     for (int i = 0; i < guest.redCards && i < 3; ++i) for (int y = 16; y < 20; ++y) c.set(w - 3 - i * 3, y, COLOR_RED);
+    // Shot clock: doubled red digits between the names; tenths only where they fit (128 wide).
+    char shot[12]; bool shotOn = true;
+    if (shotShown(feed, sinceMs, w >= 128, shot, shotOn) && shotOn)
+      big(c, shot, (w - (codePoints(shot) * 8 - 2)) / 2, 3, COLOR_RED);
     if (!strcmp(feed.possession, "home")) text(c, "<", w / 2 - 6, 15, COLOR_TEXT);
     if (!strcmp(feed.possession, "away")) text(c, ">", w / 2 + 2, 15, COLOR_TEXT);
     bool narrow = home.score >= 100 || guest.score >= 100;
@@ -425,8 +456,16 @@ void renderFeed(Canvas &c, const Feed &feed, long sinceMs) {
   static const uint8_t bar[3] = {1, 1, 1};
   for (int i = 0; i < home.redCards && i < 3; i++) glyph(c, bar, 3, 1, 2 + hw + i * 2, 2, COLOR_RED);
   for (int i = 0; i < guest.redCards && i < 3; i++) glyph(c, bar, 3, 1, gx - 3 - i * 2, 2, COLOR_RED);
-  if (!strcmp(feed.possession, "home")) text(c, "<", 30, 1, COLOR_TEXT);
-  if (!strcmp(feed.possession, "away")) text(c, ">", 31, 1, COLOR_TEXT);
+  // Shot clock (basketball): red 5x7 digits top centre; possession arrows beside it.
+  char shot[12]; bool shotOn = true;
+  if (shotShown(feed, sinceMs, true, shot, shotOn)) {
+    int left = drawClock(c, shot, 0, COLOR_RED, shotOn);
+    if (!strcmp(feed.possession, "home")) text(c, "<", left - 5, 1, COLOR_TEXT);
+    if (!strcmp(feed.possession, "away")) text(c, ">", left + clockWidth(shot) + 2, 1, COLOR_TEXT);
+  } else {
+    if (!strcmp(feed.possession, "home")) text(c, "<", 30, 1, COLOR_TEXT);
+    if (!strcmp(feed.possession, "away")) text(c, ">", 31, 1, COLOR_TEXT);
+  }
   bool narrow = home.score >= 100 || guest.score >= 100;
   drawScore(c, home.score, narrow ? 29 : 28, -1, narrow);
   drawScore(c, guest.score, -1, narrow ? 34 : 35, narrow);

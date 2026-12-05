@@ -85,6 +85,7 @@ struct Feed {
   char possession[6] = "";
   FeedTeam home, guest;
   FeedClock clock;
+  FeedClock shot;        // basketball shot clock (counts down, stops at 0)
   FeedMessage msg;
   FeedFirmware firmware;
 };
