@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:score67_control/ball_console.dart';
+import 'package:score67_control/clock_stepper.dart';
 import 'package:score67_control/match_console.dart';
 
 Map<String, dynamic> game({String? ball, bool clock = true}) => {
@@ -79,7 +80,13 @@ void main() {
               sync: const SizedBox(),
               onMenu: (_) {},
               onToggleClock: () => log.add('toggle'),
-              onClockTap: () {},
+              clockEdit: ClockEdit(
+                seconds: 8 * 60 + 45,
+                max: 600,
+                label: 'clock_set',
+                format: (s) =>
+                    '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}',
+              ),
               onUndo: () => log.add('undo'),
               onSubstitutions: (_) {},
               onAction: (action, team, player) =>
@@ -302,7 +309,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('clock-step--1')));
     await tester.pump();
     expect(preview(), '09:04');
-    await tester.tap(find.text('save'));
+    await tester.tap(find.text('clock.apply'));
     await tester.pump();
     expect(log, ['adjust 19']);
     expect(find.byKey(const ValueKey('clock-preview')), findsNothing);

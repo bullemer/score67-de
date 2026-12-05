@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 /// Tally actions may be queued while offline and are shown before the server
 /// confirms them. Everything else (clock, periods, settings, undo) needs a
@@ -40,9 +41,9 @@ bool queueable(String action) =>
     // Who has the ball changes every few seconds: never wait for the network.
     action == 'possession';
 
-/// The basketball clock may be started and stopped behind unconfirmed taps:
-/// a whistle cannot wait for the network. Not replayed after a reload.
-const clockActions = {'clock_start', 'clock_stop'};
+/// The clock may be started, stopped and set behind unconfirmed taps: a
+/// whistle cannot wait for the network. Not replayed after a reload.
+const clockActions = {'clock_start', 'clock_stop', 'clock_adjust'};
 
 /// Allowed while earlier taps are still on their way to the server.
 bool tappable(String action) =>
@@ -91,6 +92,24 @@ Map<String, dynamic> optimisticState(
     if (clockActions.contains(action)) {
       final clock = s['clock'];
       if (clock is! Map) continue;
+      if (action == 'clock_adjust') {
+        // Seconds of the shown time: basketball shows the time left.
+        final seconds = (data['seconds'] as num?) ?? 0;
+        final sign = server['sport'] == 'basketball' ? -1 : 1;
+        final at =
+            (command['at'] as int?) ?? DateTime.now().millisecondsSinceEpoch;
+        final played =
+            (clock['elapsed_ms'] as num) +
+            (clock['running'] == true && clock['started_at'] != null
+                ? math.max(0, at - (clock['started_at'] as num))
+                : 0);
+        clock['elapsed_ms'] = math.max(
+          0,
+          (played + sign * seconds * 1000).round(),
+        );
+        if (clock['running'] == true) clock['started_at'] = at;
+        continue;
+      }
       if (action == 'clock_stop') {
         if (clock['running'] != true) continue;
         clock['elapsed_ms'] = data['elapsed_ms'] ?? clock['elapsed_ms'];
