@@ -122,6 +122,44 @@ void main() {
     );
   });
 
+  test('3x3 box score: 1-point and 2-point baskets apart from free throws', () {
+    var id = 0;
+    Map<String, dynamic> e(String type, Map<String, dynamic> data) => {
+      'id': ++id,
+      'type': type,
+      'cancelled': false,
+      'period': 1,
+      'team': 'home',
+      'variant': '3x3',
+      'player': p('a', '4'),
+      ...data,
+    };
+    final state = <String, dynamic>{
+      'sport': 'basketball',
+      'variant': '3x3',
+      'clock': {'enabled': true},
+      'home': {
+        'squad': [p('a', '4')],
+      },
+      'away': {'squad': []},
+      'events': [
+        e('score', {'points': 1}),
+        e('score', {'points': 1}),
+        e('one_missed', {}),
+        e('score', {'points': 2}),
+        e('two_missed', {}),
+        e('score', {'points': 1, 'detail': 'free_throw'}),
+      ],
+    };
+    final a = boxScore(state, 'home', null, 0).players.single;
+    expect(
+      [a.pts, a.one, a.oneAttempts, a.two, a.twoAttempts],
+      [5, 2, 3, 1, 2],
+    );
+    expect([a.ftm, a.fta, a.three], [1, 1, 0]);
+    expect(fieldGoalPercent(a), '60%');
+  });
+
   test('football box score: goals and cards, team row for unattributed', () {
     final state = <String, dynamic>{
       'sport': 'football',

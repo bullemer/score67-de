@@ -969,5 +969,15 @@
   "final.end": "Spiel beenden",
   "final.winner": "Sieger: {name}",
   "final.draw": "Unentschieden",
-  "error.knockout_started": "Die K.-o.-Runde hat schon begonnen."
+  "error.knockout_started": "Die K.-o.-Runde hat schon begonnen.",
+  "basketball.variant.5x5": "5 gegen 5",
+  "basketball.variant.3x3": "3x3",
+  "basketball.variant.note": "3x3: Korb 1 Punkt, von hinter der Linie 2 Punkte, Freiwurf 1 Punkt – keine Dreier.",
+  "ball.fg1": "1 PUNKT",
+  "ball.fg1_miss": "1 DANEBEN",
+  "ball.ft": "FREIWURF",
+  "ball.ft_miss": "FW DANEBEN",
+  "ball.flow_miss1": "1er daneben",
+  "one_missed": "1er daneben",
+  "console.1pt": "1 PUNKT"
 }

@@ -196,6 +196,7 @@ class CreateBoard(StrictModel):
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     location: Location | None = None
     # Optional, e.g. from a fussball.de / basketball-bund.net lookup (fixture = its result).
     home: str | None = Field(default=None, max_length=60)
@@ -251,10 +252,16 @@ class CreateMatch(StrictModel):
     period_count: int | None = Field(default=None, ge=1, le=12)
     period_length_min: int | None = Field(default=None, ge=1, le=120)
     lineup_size: int | None = Field(default=None, ge=1, le=11)
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     home_short: str | None = Field(default=None, max_length=SHORT_MAX)
     away_short: str | None = Field(default=None, max_length=SHORT_MAX)
     fixture: dict | None = None
     fixture_logos: bool = False
+
+
+def variant_of(body):
+    """The basketball play mode of a create request (None = regular 5 on 5)."""
+    return "3x3" if body.sport == "basketball" and body.basketball_variant == "3x3" else None
 
 
 class Claim(StrictModel):
@@ -295,6 +302,7 @@ class TournamentPoints(StrictModel):
 class CreateTournament(StrictModel):
     name: str = Field(min_length=1, max_length=80)
     sport: Literal["football", "basketball"] = "football"
+    basketball_variant: Literal["5x5", "3x3"] = "5x5"
     language: Literal["de", "en"] = "de"
     starts_at: int = Field(ge=0, le=MAX_TIME_MS)       # ms
     periods: int = Field(default=1, ge=1, le=4)
@@ -384,7 +392,7 @@ class Command(StrictModel):
 COUNTED_EVENTS = ("score", "red_card", "yellow_card", "team_foul", "timeout", "personal_foul", "technical_foul") + BASKETBALL_STATS + FOOTBALL_EVENTS
 PRIVATE_EVENTS = ("personal_foul", "technical_foul", "assign_foul_player", "lineup") + FOOTBALL_EVENTS
 # Shown to spectators in the extended ticker; steals, blocks and turnovers stay with the controllers.
-PUBLIC_STATS = ("rebound", "assist", "free_throw_missed", "two_missed", "three_missed")
+PUBLIC_STATS = ("rebound", "assist", "free_throw_missed", "one_missed", "two_missed", "three_missed")
 CORRECTION_EVENTS = tuple(f"{kind}_correction" for kind in COUNTED_EVENTS)
 
 
@@ -936,7 +944,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             b.owner_id = account.id if account else None
             db.add(b)
             db.flush()
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             db.add(Match(id=match_id, slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -1458,7 +1466,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                     s = state(db, b, m.id)
                     games.append({**{k: s[k] for k in ("sport", "team_fouls_enabled", "match_id", "revision", "phase", "home", "away", "period_count",
                         "period_length_min", "created_at", "scheduled_at", "archived", "active", "trashed", "trash_reason", "trashed_at")},
-                        "lineup_size": s.get("lineup_size"), "fixture": m.fixture,
+                        "lineup_size": s.get("lineup_size"), "variant": s.get("variant"), "fixture": m.fixture,
                         **({"tennis": s["tennis"]} if s["sport"] == "tennis" else {}),
                         **({"shootout": s["shootout"]} if s.get("shootout") else {})})
                 t = db.get(Tournament, b.slug)
@@ -1788,7 +1796,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                                for i, ko in enumerate(plan))]
         retime(t)
         for g in t.games[first:]:
-            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport)
+            s = initial_state(t.settings["periods"], t.settings["minutes"], t.sport, variant=t.settings.get("variant"))
             for i, side in enumerate(("home", "away")):
                 s[side].update(**placeholder(t, g["slots"][i], b.language))
             db.add(Match(id=g["match_id"], slug=t.slug, state=s, created_at=now, scheduled_at=g["scheduled_at"]))
@@ -1880,14 +1888,15 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             db.flush()
             settings = {"periods": body.periods, "minutes": body.minutes, "break_minutes": body.break_minutes,
                         "points": body.points.model_dump() if body.points else tournament.POINTS[body.sport], "tz": body.tz,
-                        "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place}
+                        "groups": body.groups, "knockout": body.knockout, "third_place": body.third_place,
+                        **({"variant": "3x3"} if variant_of(body) else {})}
             starts_at = body.starts_at / 1000
             plan = tournament.group_order(members)
             knockout = tournament.knockout_plan(body.groups, body.knockout, body.third_place)
             games = []
             times = tournament.game_times(starts_at, settings, len(plan) + len(knockout))
             for (h, a, g), at in zip(plan, times):
-                s = initial_state(body.periods, body.minutes, body.sport)
+                s = initial_state(body.periods, body.minutes, body.sport, variant=variant_of(body))
                 for side, team in (("home", teams[h]), ("away", teams[a])):
                     s[side].update(name=team["name"], short=team["short"], color=team["color"], squad=deepcopy(team["players"]))
                 m = Match(id=str(uuid4()), slug=slug, state=s, created_at=now, scheduled_at=at)
@@ -2020,7 +2029,7 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 raise HTTPException(422, "schedule_future")
             if not body.home.strip() or not body.away.strip():
                 raise HTTPException(422, "invalid_value")
-            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding)
+            s = initial_state(body.period_count, body.period_length_min, body.sport, body.lineup_size, body.tennis_category, body.tennis_best_of, body.tennis_mode, body.tennis_final_tiebreak, body.tennis_deciding, variant_of(body))
             name_teams(s, body)
             add_logos(db, slug, s, logos)
             m = Match(id=str(uuid4()), slug=slug, state=s, fixture=fixtures.stored(body.fixture),
@@ -2112,7 +2121,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
                 if active and active.state["phase"] in (("pre_game", "period_running", "break", "shootout") if single_active_board else ("period_running", "break", "shootout")):
                     raise HTTPException(409, "game_running")
                 new = Match(id=str(uuid4()), slug=slug,
-                            state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size")))
+                            state=initial_state(m.state["period_count"], m.state["period_length_min"], m.state["sport"], m.state.get("lineup_size"),
+                                                variant=m.state.get("variant")))
                 if m.state["sport"] == "tennis":
                     from .tennis import initial
                     t = m.state["tennis"]

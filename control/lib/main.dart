@@ -20,6 +20,7 @@ import 'device_link.dart';
 import 'dates.dart';
 import 'squad.dart';
 import 'match_console.dart';
+import 'basketball_variant.dart';
 import 'team_editor.dart';
 import 'displays.dart';
 import 'board_displays.dart';
@@ -105,6 +106,8 @@ class _Score67State extends State<Score67> {
 
   // Create form: football defaults to 2 × 45, basketball to 4 × 10.
   String draftSport = 'football';
+  // Basketball play mode of a new game: '5x5' or '3x3'.
+  String draftVariant = '5x5';
   final draftTennis = <String, dynamic>{
     'category': 'women',
     'best_of': 3,
@@ -214,6 +217,7 @@ class _Score67State extends State<Score67> {
     draftFixture = f;
     if (draftSport != f['sport']) {
       draftSport = f['sport'];
+      draftVariant = '5x5'; // league games are regular 5 on 5
       applyDefaultFormat(draftSport);
       lineupInput.text = draftSport == 'basketball' ? '5' : '11';
     }
@@ -938,6 +942,7 @@ class _Score67State extends State<Score67> {
             'period_count': draftPeriods,
             'period_length_min': draftMinutes,
             'lineup_size': draftLineup,
+            if (draftSport == 'basketball') 'basketball_variant': draftVariant,
           },
           'location': draftLocation,
           'description': draftDescription.text.trim().isEmpty
@@ -1725,6 +1730,7 @@ class _Score67State extends State<Score67> {
                 ? null
                 : (_) => setState(() {
                     draftSport = sport;
+                    draftVariant = '5x5';
                     applyDefaultFormat(sport);
                     lineupInput.text = sport == 'basketball' ? '5' : '11';
                   }),
@@ -1740,6 +1746,26 @@ class _Score67State extends State<Score67> {
         onChanged: (k, v) => setState(() => draftTennis[k] = v),
       )
     else ...[
+      if (draftSport == 'basketball') ...[
+        BasketballVariantChoice(
+          value: draftVariant,
+          t: t,
+          onChanged: busy
+              ? null
+              : (variant) => setState(() {
+                  draftVariant = variant;
+                  if (variant == '3x3') {
+                    draftPeriods = threeByThreePeriods;
+                    draftMinutes = threeByThreeMinutes;
+                    lineupInput.text = '$threeByThreeLineup';
+                  } else {
+                    applyDefaultFormat('basketball');
+                    lineupInput.text = '5';
+                  }
+                }),
+        ),
+        const SizedBox(height: 12),
+      ],
       numberStepper(t('period_count'), periodsInput, 1, 12),
       numberStepper(t('period_length'), minutesInput, 1, 120),
       Wrap(
@@ -1747,7 +1773,13 @@ class _Score67State extends State<Score67> {
         runSpacing: 4,
         children: [
           for (final format
-              in draftSport == 'basketball'
+              in draftSport == 'basketball' && draftVariant == '3x3'
+                  ? const [
+                      [1, 10],
+                      [1, 12],
+                      [2, 7],
+                    ]
+                  : draftSport == 'basketball'
                   ? const [
                       [4, 10],
                       [4, 12],
@@ -1788,7 +1820,9 @@ class _Score67State extends State<Score67> {
         spacing: 8,
         children: [
           for (final size
-              in draftSport == 'basketball'
+              in draftSport == 'basketball' && draftVariant == '3x3'
+                  ? const [3]
+                  : draftSport == 'basketball'
                   ? const [4, 5]
                   : const [5, 7, 9, 11])
             ChoiceChip(
@@ -2930,8 +2964,9 @@ class _Score67State extends State<Score67> {
         command(action, {'team': team, ...player});
       case 'foul' when !basketball:
         command('foul', {'team': team, ...player});
-      case 'ft' || '2pt' || '3pt':
-        final points = {'ft': 1, '2pt': 2, '3pt': 3}[action]!;
+      case 'ft' || '1pt' || '2pt' || '3pt':
+        // '1pt' is a 3x3 basket from inside the arc (no free throw).
+        final points = {'ft': 1, '1pt': 1, '2pt': 2, '3pt': 3}[action]!;
         command('score', {'team': team, 'points': points, ...player});
       case 'foul':
         if (state['foul_mode'] == 'team') {
@@ -2958,6 +2993,8 @@ class _Score67State extends State<Score67> {
         });
       case 'ft_miss':
         command('free_throw_missed', {'team': team, ...player});
+      case 'miss1':
+        command('one_missed', {'team': team, ...player});
       case 'miss2':
         command('two_missed', {'team': team, ...player});
       case 'miss3':
@@ -3030,6 +3067,8 @@ class _Score67State extends State<Score67> {
         return t('console.free_kick_short');
       case 'free_throw_missed':
         return t('console.ft_missed');
+      case 'one_missed':
+        return t('ball.flow_miss1');
       case 'two_missed':
         return t('ball.flow_miss2');
       case 'three_missed':
@@ -3039,7 +3078,11 @@ class _Score67State extends State<Score67> {
       case 'penalty':
         return t('console.penalty_short');
       case 'score':
-        return e['points'] == 1 ? t('console.ft_made') : '${e['points']} PTS';
+        // A 3x3 basket from inside the arc is 1 point without being a free throw.
+        return e['points'] == 1 &&
+                (e['variant'] != '3x3' || e['detail'] == 'free_throw')
+            ? t('console.ft_made')
+            : '${e['points']} PTS';
       case 'score_correction':
         return '${e['points']} PTS';
       case 'lineup':
@@ -3411,6 +3454,7 @@ class _Score67State extends State<Score67> {
     'free_kick',
     'penalty',
     'free_throw_missed',
+    'one_missed',
     'two_missed',
     'three_missed',
     'rebound',
@@ -3511,6 +3555,7 @@ class _Score67State extends State<Score67> {
       'free_kick',
       'penalty',
       'free_throw_missed',
+      'one_missed',
       'two_missed',
       'three_missed',
       'rebound',
@@ -3525,6 +3570,7 @@ class _Score67State extends State<Score67> {
       'free_kick',
       'penalty',
       'free_throw_missed',
+      'one_missed',
       'two_missed',
       'three_missed',
       'rebound',

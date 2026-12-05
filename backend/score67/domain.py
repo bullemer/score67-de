@@ -16,10 +16,25 @@ BASKETBALL = json.loads((Path(__file__).parent / "profiles/basketball.json").rea
 TENNIS = json.loads((Path(__file__).parent / "profiles/tennis.json").read_text())
 
 
-# two_missed / three_missed: field-goal attempts that did not go in (shooting percentages).
-BASKETBALL_STATS = ("rebound", "assist", "steal", "block", "turnover", "free_throw_missed", "two_missed", "three_missed")
+# one_missed (3x3 only) / two_missed / three_missed: field-goal attempts that
+# did not go in (shooting percentages).
+BASKETBALL_STATS = ("rebound", "assist", "steal", "block", "turnover", "free_throw_missed", "one_missed", "two_missed", "three_missed")
 FOOTBALL_EVENTS = ("foul", "free_kick", "penalty")
 LINEUP_MAX = {"basketball": 5, "football": 11, "tennis": 2}
+# Basketball play modes. "3x3": three players a side, a field goal from inside
+# the arc counts 1, from behind it 2 (no 3-pointers), free throws 1; one
+# period of 10 minutes. Stored as state["variant"]; absent = regular 5 on 5.
+# (Shot clock and the first-to-21 rule are not modelled yet.)
+VARIANTS = ("5x5", "3x3")
+
+
+def variant(state):
+    return state.get("variant") or "5x5"
+
+
+def field_goal_points(state):
+    """Points a made field goal can be worth."""
+    return (1, 2) if variant(state) == "3x3" else (2, 3)
 
 
 def lineup_size(state):
@@ -28,10 +43,11 @@ def lineup_size(state):
     return state.get("lineup_size") or LINEUP_MAX[state["sport"]]
 STAT_COLUMNS = {"score": "pts", "rebound": "reb", "assist": "ast",
                 "steal": "stl", "block": "blk", "turnover": "to", "personal_foul": "pf", "technical_foul": "pf",
-                "free_throw_missed": "ftx", "two_missed": "fgx2", "three_missed": "fgx3"}
+                "free_throw_missed": "ftx", "one_missed": "fgx1", "two_missed": "fgx2", "three_missed": "fgx3"}
 # ftm = free throws made (scores marked free_throw), ftx = free throws missed;
-# fgm2/fgm3 = two- and three-pointers made, fgx2/fgx3 = missed.
-COLUMNS = tuple(dict.fromkeys([*STAT_COLUMNS.values(), "ftm", "fgm2", "fgm3"]))
+# fgm2/fgm3 = two- and three-pointers made, fgx2/fgx3 = missed;
+# fgm1/fgx1 = 3x3 one-point field goals (inside the arc) made / missed.
+COLUMNS = tuple(dict.fromkeys([*STAT_COLUMNS.values(), "ftm", "fgm1", "fgm2", "fgm3"]))
 SHORT_MAX = 3
 
 
@@ -59,6 +75,8 @@ def player_statistics(team_state, events):
             stats["ftm"] += 1
         elif event["type"] == "score" and event.get("points") in (2, 3):
             stats[f"fgm{event['points']}"] += 1
+        elif event["type"] == "score" and event.get("points") == 1 and event.get("sport") == "basketball" and event.get("variant") == "3x3":
+            stats["fgm1"] += 1
     active_ids = {p["id"] for p in team_state.get("squad", [])}
     foul_ids = {p["id"] for p in team_state.get("foul_players", [])}
     for identifier, stats in rows.items():
@@ -72,10 +90,14 @@ class RuleError(Exception):
     pass
 
 
-def initial_state(period_count=None, period_length_min=None, sport="football", lineup_size=None, tennis_category="women", tennis_best_of=3, tennis_mode="detailed", tennis_final_tiebreak=7, tennis_deciding="set"):
+def initial_state(period_count=None, period_length_min=None, sport="football", lineup_size=None, tennis_category="women", tennis_best_of=3, tennis_mode="detailed", tennis_final_tiebreak=7, tennis_deciding="set", variant=None):
     basketball = sport == "basketball"
-    period_count = period_count if period_count is not None else (4 if basketball else 2)
+    three = basketball and variant == "3x3"
+    if variant not in (None, *VARIANTS) or (variant == "3x3" and not basketball):
+        raise RuleError("invalid_value")
+    period_count = period_count if period_count is not None else (1 if three else 4 if basketball else 2)
     period_length_min = period_length_min if period_length_min is not None else (10 if basketball else 45)
+    lineup_size = lineup_size or (3 if three else None)
     result = {
         "sport": sport, "lineup_size": min(lineup_size or LINEUP_MAX[sport], LINEUP_MAX[sport]), "foul_mode": ("personal" if period_count == 8 else "team") if basketball else "off", "team_fouls_enabled": basketball and period_count != 8, "overtime_length_min": 5, "phase": "pre_game", "period": 0,
         "period_count": period_count, "period_length_min": period_length_min,
@@ -85,6 +107,8 @@ def initial_state(period_count=None, period_length_min=None, sport="football", l
         "away": {"name": "Guest", "short": "GUE", "color": "#1d4ed8"},
         "overlay": {"view": "scoreboard", "position": "top_left", "auto_big": True, "delay_ms": 0},
     }
+    if three:
+        result["variant"] = "3x3"
 
     if sport == "tennis":
         if tennis_category not in ("women", "men") or tennis_best_of not in (3, 5) or tennis_mode not in ("simple", "detailed") or tennis_final_tiebreak not in (7, 10) or tennis_deciding not in ("set", "match_tiebreak"):
@@ -215,6 +239,8 @@ def apply(state, action, data, now_ms):
              "clock_ms": round(elapsed(s, now_ms)) if c["enabled"] else None,
              "period_length_min": s["period_length_min"], "period_count": s["period_count"],
              "occurred_at": now_ms, "sport": s["sport"], "period_duration_ms": period_ms(s)}
+    if variant(s) != "5x5":
+        event["variant"] = variant(s)   # stats tell a 3x3 one-point field goal from a free throw
     if s["sport"] == "tennis" and action not in ("settings", "overlay", "squad", "lineup"):
         event.update(tennis.apply(s, action, data, RuleError))
         if s["phase"] == "finished" and s["tennis"]["winner"] is not None:
@@ -224,7 +250,7 @@ def apply(state, action, data, now_ms):
         return s, event, before
     if action in ("score", "score_correction"):
         points = data.get("points")
-        values = (1, 2, 3) if basketball else (1,)
+        values = (1, *field_goal_points(s)) if basketball else (1,)
         if action == "score_correction":
             values = tuple(-v for v in values)
         if data.get("team") not in ("home", "away") or points not in values or isinstance(points, bool):
@@ -238,6 +264,9 @@ def apply(state, action, data, now_ms):
             event["detail"] = data["detail"]
     elif action.removesuffix("_correction") in BASKETBALL_STATS:
         if not basketball or data.get("team") not in ("home", "away"):
+            raise RuleError("invalid_value")
+        # A missed 1 exists only in 3x3, a missed 3 only in 5 on 5.
+        if action.removesuffix("_correction") == ("three_missed" if variant(s) == "3x3" else "one_missed"):
             raise RuleError("invalid_value")
         event.update(team=data["team"])
         if not action.endswith("_correction"):

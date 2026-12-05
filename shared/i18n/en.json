@@ -969,5 +969,15 @@
   "final.end": "End game",
   "final.winner": "Winner: {name}",
   "final.draw": "Draw",
-  "error.knockout_started": "The knockout round has already started."
+  "error.knockout_started": "The knockout round has already started.",
+  "basketball.variant.5x5": "5 on 5",
+  "basketball.variant.3x3": "3x3",
+  "basketball.variant.note": "3x3: a basket counts 1, from behind the arc 2, free throws 1 – no 3-pointers.",
+  "ball.fg1": "1 POINT",
+  "ball.fg1_miss": "1 MISS",
+  "ball.ft": "FREE THROW",
+  "ball.ft_miss": "FT MISS",
+  "ball.flow_miss1": "1-pt miss",
+  "one_missed": "1-pointer missed",
+  "console.1pt": "1 POINT"
 }

@@ -18,6 +18,7 @@ const tallyActions = {
   'block',
   'turnover',
   'free_throw_missed',
+  'one_missed',
   'two_missed',
   'three_missed',
   'foul',
@@ -57,6 +58,7 @@ const _statColumns = {
   'personal_foul': 'pf',
   'technical_foul': 'pf',
   'free_throw_missed': 'ftx',
+  'one_missed': 'fgx1',
   'two_missed': 'fgx2',
   'three_missed': 'fgx3',
 };
@@ -240,6 +242,7 @@ class CommandPump {
   final List<Map<String, dynamic>> queue;
   final dynamic Function() revision;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic> item) send;
+
   /// Loads fresh server state; false when it could not be loaded.
   final Future<bool> Function() fresh;
   final void Function(Map<String, dynamic> item, Map<String, dynamic> result)

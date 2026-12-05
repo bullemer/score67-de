@@ -261,6 +261,33 @@ void main() {
     );
   });
 
+  testWidgets('3x3: 1 and 2 points on top, free throws, no 3-pointers', (
+    tester,
+  ) async {
+    await mount(tester, {...game(ball: 'home'), 'variant': '3x3'});
+    Rect box(String id) =>
+        tester.getRect(find.byKey(ValueKey('ball-action-$id')));
+    expect(find.byKey(const ValueKey('ball-action-3pt')), findsNothing);
+    expect(find.byKey(const ValueKey('ball-action-miss3')), findsNothing);
+    expect(box('1pt').top, lessThan(box('2pt').top));
+    expect(box('2pt').top, lessThan(box('ft_hit').top));
+    expect(find.text('ball.fg1'), findsOneWidget);
+    expect(find.text('ball.ft'), findsOneWidget);
+    await tester.tap(find.text('ball.fg1'));
+    await tester.pump();
+    await tester.tap(find.text('11'));
+    await tester.pump();
+    await tester.tap(find.text('ball.made2'));
+    await tester.pump();
+    await tester.tap(find.text('33'));
+    await tester.pump();
+    await tester.tap(find.text('ball.fg1_miss'));
+    await tester.pump();
+    await tester.tap(find.text('11'));
+    await tester.pump();
+    expect(log, ['1pt home home11', '2pt home home33', 'miss1 home home11']);
+  });
+
   testWidgets('the clock is corrected on screen, without a dialog', (
     tester,
   ) async {
@@ -373,8 +400,7 @@ void main() {
     await tester.pump();
     final number = find.byKey(const ValueKey('ball-add-number'));
     final name = find.byKey(const ValueKey('ball-add-name'));
-    String text(Finder f) =>
-        tester.widget<TextField>(f).controller!.text;
+    String text(Finder f) => tester.widget<TextField>(f).controller!.text;
     await tester.enterText(number, '23');
     // Enter in the number field goes to the name field, nothing is added.
     await tester.testTextInput.receiveAction(TextInputAction.next);

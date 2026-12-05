@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'basketball_variant.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -147,6 +148,8 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   final name = TextEditingController(), newTeam = TextEditingController();
   final newTeamFocus = FocusNode();
   String sport = 'football', newColor = _colors.first, error = '';
+  // Basketball play mode of every game: '5x5' or '3x3'.
+  String variant = '5x5';
   late DateTime start;
   // One running game time by default (e.g. 10 minutes), no break between games.
   int periods = 1, minutes = 10, breakMinutes = 0;
@@ -357,6 +360,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
       final result = await widget.api('/api/tournaments', 'POST', {
         'name': name.text.trim(),
         'sport': sport,
+        if (sport == 'basketball') 'basketball_variant': variant,
         'language': widget.language,
         'starts_at': start.millisecondsSinceEpoch,
         'periods': periods,
@@ -450,6 +454,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         onSelectionChanged: (v) {
           setState(() {
             sport = v.first;
+            variant = '5x5';
             if (sport != 'basketball' && periods == 4) periods = 2;
             // Saved teams belong to one sport.
             teams.removeWhere((t) => t['saved_team_id'] != null);
@@ -457,6 +462,21 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
           loadSaved();
         },
       ),
+      if (sport == 'basketball') ...[
+        const SizedBox(height: 8),
+        BasketballVariantChoice(
+          value: variant,
+          t: t,
+          onChanged: (v) => setState(() {
+            variant = v;
+            // 3x3 plays one period of 10 minutes.
+            if (v == '3x3') {
+              periods = threeByThreePeriods;
+              minutes = threeByThreeMinutes;
+            }
+          }),
+        ),
+      ],
       heading(t('tournament.when')),
       Wrap(
         spacing: 12,
@@ -1913,7 +1933,7 @@ class _TournamentPageState extends State<TournamentPage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '${t(data!['sport'])} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}${archived ? ' · ${t('tournament.archived')}' : ''}',
+          '${t(data!['sport'])}${data!['settings']?['variant'] == '3x3' ? ' ${t('basketball.variant.3x3')}' : ''} · ${dayOf(start)} · ${clockOf(start)} · ${(data!['teams'] as List).length} ${t('tournament.teams')} · $played/${games.length} ${t('tournament.played')}${archived ? ' · ${t('tournament.archived')}' : ''}',
           style: const TextStyle(color: Color(0xffb5c2d4)),
         ),
         const SizedBox(height: 12),

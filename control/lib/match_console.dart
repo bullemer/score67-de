@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'basketball_variant.dart';
 
 /// One console action. [needsTarget] actions wait for a team or player tap.
 class ConsoleAction {
@@ -243,6 +244,7 @@ class MatchConsoleState extends State<MatchConsole> {
       deferred = null;
     }
   }
+
   bool get football => s['sport'] != 'basketball';
 
   List<ConsoleAction> get actions => football
@@ -270,6 +272,7 @@ class MatchConsoleState extends State<MatchConsole> {
         ]
       : [
           ConsoleAction('ft', t('console.ft'), const Color(0xff22c55e)),
+          ConsoleAction('1pt', t('console.1pt'), const Color(0xff2563eb)),
           ConsoleAction('2pt', t('console.2pt'), const Color(0xff2563eb)),
           ConsoleAction('3pt', t('console.3pt'), const Color(0xfff97316)),
           ConsoleAction('foul', t('console.foul'), const Color(0xffdc2626)),
@@ -1171,8 +1174,14 @@ class MatchConsoleState extends State<MatchConsole> {
       child: Column(
         children: [
           row([actionButton(a['ft']!)]),
-          row([actionButton(a['2pt']!)]),
-          row([actionButton(a['3pt']!)]),
+          // 3x3: a basket counts 1, from behind the arc 2; no 3-pointers.
+          if (isThreeByThree(s)) ...[
+            row([actionButton(a['1pt']!)]),
+            row([actionButton(a['2pt']!)]),
+          ] else ...[
+            row([actionButton(a['2pt']!)]),
+            row([actionButton(a['3pt']!)]),
+          ],
           row([
             actionButton(a['foul']!),
             actionButton(a['tech']!),
