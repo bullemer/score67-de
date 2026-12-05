@@ -191,6 +191,7 @@ class BoardConsoleState extends State<BoardConsole> {
     final home = team == 'home';
     return IconButton(
       key: ValueKey('board-arrow-$team'),
+      tooltip: '${t('possession')} ${home ? t('home') : t('away')}',
       onPressed: c.canTap ? () => c.onPossession(team) : null,
       icon: Icon(
         home ? Icons.arrow_left : Icons.arrow_right,
@@ -316,6 +317,7 @@ class BoardConsoleState extends State<BoardConsole> {
       Builder(
         builder: (context) => IconButton(
           key: const ValueKey('board-menu'),
+          tooltip: t('menu.title'),
           onPressed: () => c.onMenu(context),
           icon: const Icon(Icons.menu, color: Colors.white70),
         ),

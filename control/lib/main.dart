@@ -185,6 +185,9 @@ class _Score67State extends State<Score67> {
   ConsoleView defaultView = savedConsoleView();
   late ConsoleView consoleView = defaultView;
   bool get classicConsole => consoleView == ConsoleView.classic;
+
+  /// The scoreboard view ("Anzeigetafel") works in portrait and landscape.
+  bool get boardView => basketball && consoleView == ConsoleView.board;
   static ConsoleView savedConsoleView() {
     try {
       return consoleViewFrom(web.window.localStorage.getItem(consoleViewKey));
@@ -195,9 +198,22 @@ class _Score67State extends State<Score67> {
 
   void setDefaultView(ConsoleView view) {
     setState(() => defaultView = consoleView = view);
+    followOrientation();
     try {
       web.window.localStorage.setItem(consoleViewKey, view.name);
     } catch (_) {}
+  }
+
+  /// The scoreboard view may be held upright: release a landscape lock from
+  /// another console; the other consoles lock again on the next tap.
+  void followOrientation() {
+    if (boardView) {
+      try {
+        web.window.screen.orientation.unlock();
+      } catch (_) {}
+    } else {
+      landscapeRequested = false;
+    }
   }
 
   /// Automatic buzzers of this phone (shot clock and period end).
@@ -640,7 +656,8 @@ class _Score67State extends State<Score67> {
       if (web.document.fullscreenElement == null) {
         await web.document.documentElement!.requestFullscreen().toDart;
       }
-      if (teamPageOpen) return;
+      // The scoreboard view works upright too: no orientation lock.
+      if (teamPageOpen || boardView) return;
       await web.window.screen.orientation.lock('landscape').toDart;
     } catch (_) {}
   }
@@ -2510,7 +2527,9 @@ class _Score67State extends State<Score67> {
   /// Live basketball in landscape replaces the whole page with the console.
   bool console(BuildContext context) =>
       liveConsole &&
-      (tennis || MediaQuery.orientationOf(context) == Orientation.landscape);
+      (tennis ||
+          boardView ||
+          MediaQuery.orientationOf(context) == Orientation.landscape);
 
   Widget tennisSettings() => ListView(
     padding: const EdgeInsets.all(16),
@@ -4758,6 +4777,7 @@ class _Score67State extends State<Score67> {
         setState(
           () => consoleView = ConsoleView.values.byName(choice.split(':')[1]),
         );
+        followOrientation();
       case 'teams':
         setState(() => teamsOpen = true);
       case 'update':
@@ -5119,6 +5139,7 @@ class _Score67State extends State<Score67> {
                                     ),
                                   ])
                                 else if (liveConsole &&
+                                    !boardView &&
                                     MediaQuery.orientationOf(context) ==
                                         Orientation.portrait)
                                   rotateView()
