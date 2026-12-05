@@ -150,7 +150,7 @@ char deviceKey[48] = "", token[64] = "";
 bool socketOpen = false;
 int socketFailures = 0;   // connections in a row that brought no feed: the reconnect wait grows
 char otaStatus[60] = "";
-char lastFeed[4096];   // the newest message, parsed in loop() (the callback must stay short)
+char lastFeed[8192];   // the newest message, parsed in loop() (the callback must stay short; tables need room)
 volatile bool feedPending = false;
 
 void randomKey(char *out, int length) {

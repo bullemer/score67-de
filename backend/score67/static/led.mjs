@@ -71,8 +71,12 @@ function readable(hex) {
 }
 
 export class Frame {
-  constructor() { this.pixels = new Array(WIDTH * HEIGHT).fill(null); }
-  set(x, y, color) { if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT) this.pixels[y * WIDTH + x] = color; }
+  // 64 × 32 unless a table is drawn for a larger panel (64 × 64, 128 × 64).
+  constructor(width = WIDTH, height = HEIGHT) {
+    this.width = width; this.height = height;
+    this.pixels = new Array(width * height).fill(null);
+  }
+  set(x, y, color) { if (x >= 0 && x < this.width && y >= 0 && y < this.height) this.pixels[y * this.width + x] = color; }
   glyph(rows, width, x, y, color, scale = 1) {
     rows.forEach((bits, row) => {
       for (let col = 0; col < width; col++) {
@@ -133,8 +137,14 @@ function drawScore(frame, value, rightEdge, leftStart, narrow) {
   for (const ch of digits) { frame.glyph(font[ch], narrow ? 4 : 5, x, 8, COLORS.score, 2); x += w + gap; }
 }
 
-/** The panel image for a compact-feed message at local time `now` (ms since it arrived). */
-export function render(feed, sinceMs = 0, {lang = 'de'} = {}) {
+/** The panel image for a compact-feed message at local time `now` (ms since it arrived).
+ * width/height: the panel; only a table message uses more than 64 × 32. */
+export function render(feed, sinceMs = 0, {lang = 'de', width = WIDTH, height = HEIGHT} = {}) {
+  if (feed && feed.mode === 'game' && feed.msg?.kind === 'table' && sinceMs < (feed.msg.ms ?? 0)) {
+    const frame = new Frame(width, height);
+    renderTable(frame, feed.msg, sinceMs);
+    return frame;
+  }
   const frame = new Frame();
   if (!feed) return frame;
   if (feed.mode === 'game' && feed.msg && sinceMs < (feed.msg.ms ?? 0)) {
@@ -279,6 +289,78 @@ function drawLead(frame, msg) {
     const x = 1 + i, height = Math.round(reach * Math.abs(value) / max);
     for (let d = 1; d <= height; d++) frame.set(x, value > 0 ? axis - d : axis + d, value > 0 ? home : guest);
   });
+}
+
+const TABLE_ROW = 6;   // 3×5 font and one free line
+
+/** Which columns fit, and where: [{index, x}] in table order. The columns with
+ * the lowest priority number come first; a gap of at least 3 px between them,
+ * the space left over is shared out between the gaps. */
+export function tableColumns(cols, width) {
+  const order = cols.map((_, i) => i).sort((a, b) => (cols[a].prio - cols[b].prio) || (a - b));
+  const chosen = [];
+  let used = -3;
+  for (const i of order) {
+    const w = cols[i].w * 4 - 1;
+    if (used + 3 + w <= width - 2) { chosen.push(i); used += 3 + w; }
+  }
+  chosen.sort((a, b) => a - b);
+  const n = chosen.length, free = width - 2 - used;
+  const extra = n > 1 ? Math.floor(free / (n - 1)) : 0, rest = n > 1 ? free % (n - 1) : 0;
+  let x = 1;
+  return chosen.map((index, k) => {
+    const at = x;
+    x += cols[index].w * 4 - 1 + 3 + extra + (k < rest ? 1 : 0);
+    return {index, x: at};
+  });
+}
+
+/** The pages of a table on a panel: [section, first row], the rows per page and the page to begin with. */
+export function tablePages(msg, height) {
+  const top = height >= 64 ? 14 : 8, perPage = Math.max(1, Math.floor((height - top + 1) / TABLE_ROW));
+  const pages = [];
+  let first = -1;
+  (msg.sections || []).forEach((section, si) => {
+    const count = Math.max(1, Math.ceil((section.rows || []).length / perPage));
+    if (first < 0 && section.start) first = pages.length + Math.floor(section.start / perPage);
+    for (let p = 0; p < count; p++) pages.push([si, p * perPage]);
+  });
+  return {pages, perPage, top, first: Math.max(0, first)};
+}
+
+const clip = (value, n) => String(value ?? '').slice(0, n);
+
+/** Standings or schedule: a title line (with "page/pages"), on 64 px high panels
+ * the column labels, then as many rows as fit; the pages change without scrolling. */
+function renderTable(frame, msg, sinceMs) {
+  const W = frame.width, cols = msg.cols || [];
+  const {pages, perPage, top, first} = tablePages(msg, frame.height);
+  if (!pages.length || !cols.length) return;
+  const page = (first + Math.floor(sinceMs / (msg.page_ms || 5000))) % pages.length;
+  const [si, firstRow] = pages[page];
+  const section = msg.sections[si];
+  let room = W - 2;
+  if (pages.length > 1) {
+    const indicator = `${page + 1}/${pages.length}`;
+    frame.text(indicator, W - 1 - textWidth(indicator), 1, COLORS.dim);
+    room -= textWidth(indicator) + 3;
+  }
+  frame.text(clip(section.title, Math.floor((room + 1) / 4)), 1, 1, COLORS.score);
+  const placed = tableColumns(cols, W);
+  const cell = (value, col, x, y, color) => {
+    const shown = clip(value, col.w);
+    frame.text(shown, col.align === 'r' ? x + col.w * 4 - 1 - textWidth(shown) : x, y, color);
+  };
+  if (top > 8) for (const {index, x} of placed) cell(cols[index].label, cols[index], x, 8, COLORS.dim);
+  for (let r = 0; r < perPage; r++) {
+    const row = (section.rows || [])[firstRow + r];
+    if (!row) break;
+    for (const {index, x} of placed) {
+      const value = row[index], col = cols[index];
+      const [shown, color] = Array.isArray(value) ? value : [value, col.color];
+      cell(shown, col, x, top + r * TABLE_ROW, COLORS[color] || COLORS.text);
+    }
+  }
 }
 
 /** Draws a frame as round LEDs (unlit ones dark grey) onto a canvas. */

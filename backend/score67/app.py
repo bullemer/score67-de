@@ -1992,7 +1992,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     @app.post("/api/s/{slug}/tournament/led")
     def tournament_led(slug: str, body: TournamentLed, request: Request):
-        """Standings or the next games as a scrolling text on the board's LED panels."""
+        """Standings or the schedule as a paged table on the board's LED panels
+        (panel firmware before 0.2.9 and other clients without tables: scrolling text)."""
         with lock, app.state.sessions() as db:
             authorize(db, slug, request)
             b = board(db, slug)
@@ -2002,11 +2003,13 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             lives = tournament_lives(db, b, t)
             refresh_knockout(db, b, t, lives)
             groups = tournament.group_tables(t.teams, t.games, lives, t.settings["points"])
-            text = tournament.led_texts(b.language, groups, t.games, t.teams, lives, tournament.podium(t.games, lives))[body.show]
+            places = tournament.podium(t.games, lives)
+            text = tournament.led_texts(b.language, groups, t.games, t.teams, lives, places)[body.show]
+            table = tournament.led_tables(b.language, t.sport, groups, t.games, t.teams, lives, places)[body.show]
             db.commit()
-            # Long enough to scroll through about twice (8 px per character at ~12 px/s).
-            seconds = max(10, min(60, len(text) * 8 * 2 // 12))
-            return led_messages.create(slug, state(db, b), [], kind="text", text=text, seconds=seconds)
+            # Every page of a 64 x 32 panel twice (larger panels show more rows per page).
+            seconds = max(10, min(led_messages.MAX_TABLE_SECONDS, tournament.led_pages(table) * table["page_ms"] * 2 // 1000))
+            return led_messages.create(slug, state(db, b), [], kind="table", table=table, text=text, seconds=seconds)
 
     @app.post("/api/s/{slug}/matches", status_code=201)
     def create_match(slug: str, body: CreateMatch, request: Request):
@@ -2366,7 +2369,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
             common["code"] = claim_code(db, d, now)
         if not b:
             return display_feed.payload(mode="idle", **common)
-        return display_feed.payload(mode="game", s=state(db, b), msg=led_messages.feed_part(b.slug), lang=b.language, **common)
+        msg = led_messages.feed_part(b.slug, tables=led_messages.draws_tables(d.fw_version))
+        return display_feed.payload(mode="game", s=state(db, b), msg=msg, lang=b.language, **common)
 
     def device_status(db, d, message):
         """Status a device reports over its socket: {"fw": "0.1.0", "rssi": -61, "uptime": 3600}."""

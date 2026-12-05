@@ -141,7 +141,7 @@ def test_others_read_only_public_page_and_led(system):
     assert page.status_code == 200 and "Hallenturnier" in page.text
     assert client.post(f"/api/s/{slug}/tournament/led", json={"show": "table"}).status_code == 200
     led = client.get(f"/api/s/{slug}/led").json()
-    assert led["msg"]["kind"] == "text" and led["msg"]["text"].startswith("TABELLE")
+    assert led["msg"]["kind"] == "table" and led["msg"]["sections"][0]["title"] == "TABELLE"
     client.cookies.clear()
     view = client.get(f"/api/s/{slug}/tournament").json()
     assert not view["admin"] and "share" not in view
@@ -302,7 +302,10 @@ def test_groups_then_semis_third_and_final(system):
     assert "🥇 B1" in t["share"]["table"] and "Gruppe A\n1. A1" in t["share"]["table"]
     assert "Finale: B2 – B1 1:2" in t["share"]["schedule"]
     assert client.post(f"/api/s/{slug}/tournament/led", json={"show": "table"}).status_code == 200
-    assert client.get(f"/api/s/{slug}/led").json()["msg"]["text"].startswith("TABELLE 1 B1 2 B2 3 A1")
+    from score67 import led_messages
+    assert led_messages.feed_part(slug, tables=False)["text"].startswith("TABELLE 1 B1 2 B2 3 A1")
+    places = client.get(f"/api/s/{slug}/led").json()["msg"]["sections"][0]
+    assert places["title"] == "ENDSTAND" and [r[:2] for r in places["rows"]] == [["1", "B1"], ["2", "B2"], ["3", "A1"]]
     # Group results changed after the semi-finals were played: played games keep their teams.
     t = enter(client, slug, t["games"][0], 0, 9)
     assert (t["games"][6]["home"], t["games"][6]["away"]) == (ids["A1"], ids["B2"])
