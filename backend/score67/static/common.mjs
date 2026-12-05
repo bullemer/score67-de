@@ -51,6 +51,27 @@ export function clockText(s, now) {
   if (elapsed > length) return `${Math.round((start + length) / 60000)}+${Math.ceil((elapsed - length) / 60000)}`;
   return mmss(start + elapsed);
 }
+/** Milliseconds left on the basketball shot clock at server time `now`, or
+ * null when it is not shown: switched off, outside a period, or once the game
+ * clock has less time left (same rule as domain.shot_visible). */
+export function shotMs(s, now) {
+  const sc = s.shot_clock;
+  if (!sc || !sc.enabled || s.sport !== 'basketball' || s.phase !== 'period_running') return null;
+  const left = Math.max(0, sc.remaining_ms - (sc.running && sc.started_at != null ? Math.max(0, now - sc.started_at) : 0));
+  const game = gameLeftMs(s, now);
+  return game === null || game >= left ? left : null;
+}
+/** Basketball: milliseconds left in the period at `now` (null without a clock). */
+export function gameLeftMs(s, now) {
+  const c = s.clock;
+  if (!c?.enabled || s.sport !== 'basketball') return null;
+  const length = (s.period > s.period_count ? s.overtime_length_min || 5 : s.period_length_min) * 60000;
+  return Math.max(0, length - c.elapsed_ms - (c.running ? Math.max(0, now - c.started_at) : 0));
+}
+/** Shot clock digits: whole seconds, tenths in the last 5 s (like 4.3). */
+export function shotText(ms) {
+  return ms < 5000 && ms > 0 ? (Math.floor(ms / 100) / 10).toFixed(1) : String(Math.ceil(ms / 1000));
+}
 function mmss(ms) {
   const seconds = Math.floor(ms / 1000);
   return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;

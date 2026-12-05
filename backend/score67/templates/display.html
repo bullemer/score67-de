@@ -23,7 +23,7 @@
 </div>
 <div id="tennis-score" class="tennis-score" hidden></div>
 <div id="shootout" class="shootout" hidden><span id="home-kicks" class="kicks"></span><b id="shootout-result"></b><span id="away-kicks" class="kicks"></span></div>
-<div class="time"><span id="period"></span><span id="clock"></span></div>{% if overlay %}<div id="venue" class="venue" hidden><a id="venue-link" target="_blank" rel="noopener noreferrer"></a></div>{% endif %}</main>
+<div class="time"><span id="period"></span><span id="clock"></span><span id="shot" class="shot" hidden></span></div>{% if overlay %}<div id="venue" class="venue" hidden><a id="venue-link" target="_blank" rel="noopener noreferrer"></a></div>{% endif %}</main>
 {% if not overlay %}
 <aside id="details" class="ticker-details" hidden>
 <section id="scorers" class="detail-card" hidden><h2 data-i18n="ticker.scorers"></h2><ol id="scorer-list" class="scorer-list"></ol><p id="scorers-empty" data-i18n="ticker.no_goals" hidden></p></section>
@@ -44,6 +44,7 @@
 <p id="menu-description" class="menu-description" hidden></p>
 <p id="menu-creator" class="menu-creator" hidden></p>
 <a id="stream-link" class="menu-stream" target="_blank" rel="noopener noreferrer" hidden>▶ <span data-i18n="stream.watch"></span></a>
+<button id="sound-toggle" class="menu-control sound-toggle" aria-pressed="false" data-i18n="buzzer.sound_off">Ton aus</button>
 <div class="view-toggle" role="tablist"><button id="view-simple" role="tab" data-i18n="ticker.simple"></button><button id="view-extended" role="tab" data-i18n="ticker.extended"></button></div>
 <section class="share-panel" aria-labelledby="share-title"><h3 id="share-title" data-i18n="share.spectator"></h3>
 <div class="share-actions">

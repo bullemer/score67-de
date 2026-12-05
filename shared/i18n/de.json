@@ -980,5 +980,10 @@
   "one_missed": "1er daneben",
   "console.1pt": "1 PUNKT",
   "clock.apply": "Übernehmen",
-  "clock.set_football": "Uhr stellen"
+  "clock.set_football": "Uhr stellen",
+  "buzzer.sound_on": "🔔 Ton an (Summer)",
+  "buzzer.sound_off": "🔕 Ton aus",
+  "shot_reset": "Wurfuhr zurückgesetzt",
+  "shot_adjust": "Wurfuhr korrigiert",
+  "shot_clock": "Wurfuhr eingestellt"
 }
