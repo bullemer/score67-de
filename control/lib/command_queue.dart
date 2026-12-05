@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'shot_clock.dart';
+
 /// Tally actions may be queued while offline and are shown before the server
 /// confirms them. Everything else (clock, periods, settings, undo) needs a
 /// confirmed, empty queue because its effect depends on the exact server state.
@@ -39,7 +41,9 @@ bool queueable(String action) =>
     action == 'lineup' ||
     action == 'squad' ||
     // Who has the ball changes every few seconds: never wait for the network.
-    action == 'possession';
+    action == 'possession' ||
+    // Team-level +1/−1 (scoreboard view): relative, so safe to send again.
+    action == 'score_adjust';
 
 /// The clock may be started, stopped and set behind unconfirmed taps: a
 /// whistle cannot wait for the network. Not replayed after a reload.
@@ -47,7 +51,9 @@ const clockActions = {'clock_start', 'clock_stop', 'clock_adjust'};
 
 /// Allowed while earlier taps are still on their way to the server.
 bool tappable(String action) =>
-    queueable(action) || clockActions.contains(action);
+    queueable(action) ||
+    clockActions.contains(action) ||
+    shotActions.contains(action);
 
 const _statColumns = {
   'score': 'pts',
@@ -89,6 +95,21 @@ Map<String, dynamic> optimisticState(
   for (final command in pending) {
     final action = command['action'] as String;
     final data = Map<String, dynamic>.from(command['data'] ?? {});
+    final at = (command['at'] as int?) ?? DateTime.now().millisecondsSinceEpoch;
+    if (shotActions.contains(action)) {
+      projectShot(s, action, data, at);
+      continue;
+    }
+    if (action == 'clock_start' || action == 'clock_stop') {
+      // The shot clock runs and stops with the game clock.
+      final clock = s['clock'];
+      final running = clock is Map && clock['running'] == true;
+      if (action == 'clock_stop'
+          ? running
+          : !running && command['at'] != null) {
+        projectShotWithClock(s, action, at);
+      }
+    }
     if (clockActions.contains(action)) {
       final clock = s['clock'];
       if (clock is! Map) continue;
@@ -96,8 +117,6 @@ Map<String, dynamic> optimisticState(
         // Seconds of the shown time: basketball shows the time left.
         final seconds = (data['seconds'] as num?) ?? 0;
         final sign = server['sport'] == 'basketball' ? -1 : 1;
-        final at =
-            (command['at'] as int?) ?? DateTime.now().millisecondsSinceEpoch;
         final played =
             (clock['elapsed_ms'] as num) +
             (clock['running'] == true && clock['started_at'] != null
@@ -127,6 +146,18 @@ Map<String, dynamic> optimisticState(
       continue;
     }
     if (team != 'home' && team != 'away') continue;
+    if (action == 'score_adjust') {
+      final delta = (data['delta'] as num?)?.toInt() ?? 0;
+      final side = s[team] as Map<String, dynamic>;
+      side['score'] = math.max(0, (side['score'] as num).toInt() + delta);
+      final periods = side['period_scores'] as List?;
+      if (periods != null && periods.isNotEmpty) {
+        final index =
+            ((s['period'] as num?)?.toInt() ?? 1).clamp(1, periods.length) - 1;
+        periods[index] = (periods[index] as num) + delta;
+      }
+      continue;
+    }
     if (action == 'lineup') {
       (s[team] as Map)['on_court'] = data['player_ids'];
       continue;

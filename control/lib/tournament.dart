@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'basketball_variant.dart';
+import 'shot_clock.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 
@@ -150,6 +151,9 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
   String sport = 'football', newColor = _colors.first, error = '';
   // Basketball play mode of every game: '5x5' or '3x3'.
   String variant = '5x5';
+
+  /// Shot clock of every game (basketball; off by default).
+  ShotClockConfig shot = const ShotClockConfig();
   late DateTime start;
   // One running game time by default (e.g. 10 minutes), no break between games.
   int periods = 1, minutes = 10, breakMinutes = 0;
@@ -361,6 +365,7 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
         'name': name.text.trim(),
         'sport': sport,
         if (sport == 'basketball') 'basketball_variant': variant,
+        if (sport == 'basketball' && shot.enabled) 'shot_clock': shot.toJson(),
         'language': widget.language,
         'starts_at': start.millisecondsSinceEpoch,
         'periods': periods,
@@ -469,12 +474,18 @@ class _TournamentCreatePageState extends State<TournamentCreatePage> {
           t: t,
           onChanged: (v) => setState(() {
             variant = v;
+            shot = ShotClockConfig.defaults(v, enabled: shot.enabled);
             // 3x3 plays one period of 10 minutes.
             if (v == '3x3') {
               periods = threeByThreePeriods;
               minutes = threeByThreeMinutes;
             }
           }),
+        ),
+        ShotClockSetup(
+          value: shot,
+          t: t,
+          onChanged: (v) => setState(() => shot = v),
         ),
       ],
       heading(t('tournament.when')),

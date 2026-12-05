@@ -167,3 +167,13 @@ def test_tournament_games_and_knockout_added_later_get_it(system):
     for g in later.json()["games"]:
         sc = client.get(f"/api/s/{slug}/matches/{g['match_id']}/state").json()["shot_clock"]
         assert (sc["enabled"], sc["full_s"], sc["short_s"]) == (True, 12, 12)
+
+
+def test_timeout_stops_the_shot_clock_too():
+    # Found in the e2e run: a timeout stopped the game clock but the shot clock ran on.
+    s = running_game()
+    s = run(s, "timeout", {"team": "home"}, T0 + 5000)
+    assert not s["clock"]["running"] and not s["shot_clock"]["running"]
+    assert shot_remaining(s, T0 + 60000) == 19000
+    s = run(s, "clock_start", at=T0 + 70000)
+    assert s["shot_clock"]["running"] and shot_remaining(s, T0 + 71000) == 18000
