@@ -283,7 +283,6 @@
   "console.penalty_missed": "Verschossen",
   "console.free_kick": "FREISTOSS",
   "console.free_kick_short": "Freistoß",
-  "console.clock_correct": "Uhr korrigieren",
   "foul": "Foul",
   "foul_correction": "Foul entfernt",
   "free_kick": "Freistoß",
@@ -979,5 +978,7 @@
   "ball.ft_miss": "FW DANEBEN",
   "ball.flow_miss1": "1er daneben",
   "one_missed": "1er daneben",
-  "console.1pt": "1 PUNKT"
+  "console.1pt": "1 PUNKT",
+  "clock.apply": "Übernehmen",
+  "clock.set_football": "Uhr stellen"
 }
