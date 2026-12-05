@@ -662,6 +662,35 @@ class _Score67State extends State<Score67> {
     } catch (_) {}
   }
 
+  /// Browsers that can show the page full screen (not iPhone Safari): the
+  /// menu offers "Vollbild" so the address bar does not eat the height.
+  bool get fullscreenSupported {
+    try {
+      return web.document.fullscreenEnabled;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool get fullscreen {
+    try {
+      return web.document.fullscreenElement != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> toggleFullscreen() async {
+    try {
+      if (fullscreen) {
+        await web.document.exitFullscreen().toDart;
+      } else {
+        await web.document.documentElement!.requestFullscreen().toDart;
+      }
+    } catch (_) {}
+    if (mounted) setState(() {});
+  }
+
   Widget rotateView() => Padding(
     padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 12),
     child: Column(
@@ -4751,6 +4780,14 @@ class _Score67State extends State<Score67> {
                 view == consoleView ? Icons.check : Icons.view_quilt_outlined,
                 '${t('view.menu')}: ${t('view.${view.name}')}',
               ),
+          if (fullscreenSupported)
+            fullscreen
+                ? (
+                    'fullscreen',
+                    Icons.fullscreen_exit,
+                    t('menu.fullscreen_exit'),
+                  )
+                : ('fullscreen', Icons.fullscreen, t('menu.fullscreen')),
           ('update', Icons.system_update_alt, t('update.title')),
           ('exit', Icons.logout, t('menu.exit')),
         ])
@@ -4780,6 +4817,8 @@ class _Score67State extends State<Score67> {
         followOrientation();
       case 'teams':
         setState(() => teamsOpen = true);
+      case 'fullscreen':
+        await toggleFullscreen();
       case 'update':
         updateApp();
       case 'start':
