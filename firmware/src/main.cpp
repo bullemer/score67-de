@@ -243,7 +243,7 @@ void statusScreen(const NetStatus &st, uint32_t now) {
   char line[20];
   if (st.state == NetState::PORTAL) {
     // Setup: connect the phone to this hotspot; the page opens by itself.
-    centred("HOTSPOT", 10, COLOR_TEXT);
+    centred(st.wifiFailed ? "WLAN FEHLER" : "HOTSPOT", 10, st.wifiFailed ? COLOR_RED : COLOR_TEXT);
     centred(st.apName, 18, COLOR_SCORE);
     centred(st.apIp, 26, COLOR_DIM);
   } else if (st.state == NetState::WIFI_CONNECTING) {
@@ -510,7 +510,7 @@ void loop() {
   }
   if (st.state == NetState::PORTAL) {
     centred(Intro::text(), panelHeight > 32 ? 15 : 3, Intro::color(), now);
-    centred("CONNECT WIFI", panelHeight > 32 ? 35 : 14, COLOR_TEXT);
+    centred(st.wifiFailed ? "WLAN FEHLER" : "CONNECT WIFI", panelHeight > 32 ? 35 : 14, st.wifiFailed ? COLOR_RED : COLOR_TEXT);
     centred(st.apName, panelHeight > 32 ? 45 : 24, COLOR_DIM);
   }
   else if (!feed.valid) statusScreen(st, now);
