@@ -243,6 +243,44 @@ void main() {
     expect(went, '/s/abc/control');
   });
 
+  testWidgets('a page older than the game still starts it', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    final sent = <dynamic>[];
+    String? went;
+    var data = sample(firstResult: [1, 0]);
+    await tester.pumpWidget(
+      host(
+        TournamentPage(
+          slug: 'abc',
+          t: (k) => k,
+          navigate: (p) => went = p,
+          openLink: (_) {},
+          refreshEvery: const Duration(hours: 1),
+          api: (path, method, body) async {
+            if (method == 'POST') {
+              sent.add(body!['expected_revision']);
+              if (body['expected_revision'] != 3) {
+                // Players were typed in on another phone meanwhile.
+                data = sample(firstResult: [1, 0]);
+                (data['games'] as List)[1]['revision'] = 3;
+                throw _Refused('state_changed');
+              }
+              return {};
+            }
+            return data;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('tournament-now')));
+    await tester.pumpAndSettle();
+    expect(sent, [0, 3]);
+    expect(went, '/s/abc/control');
+  });
+
   testWidgets('create: halves choice, and a refusal shows its reason', (
     tester,
   ) async {

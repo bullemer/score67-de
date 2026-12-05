@@ -900,7 +900,9 @@ class _TournamentPageState extends State<TournamentPage> {
   }
 
   /// Make a game the board's current one and open the console on it.
-  Future<void> startGame(Map g) async {
+  /// The page may be older than the game (players typed in on another
+  /// phone): a refused start loads the tournament and tries once more.
+  Future<void> startGame(Map g, {bool retried = false}) async {
     if (g['active'] == true) {
       widget.navigate('/s/${widget.slug}/control');
       return;
@@ -924,6 +926,15 @@ class _TournamentPageState extends State<TournamentPage> {
     } catch (e) {
       if (mounted) {
         final code = apiCode(e);
+        if (code == 'state_changed' && !retried) {
+          await load();
+          final fresh = games
+              .where((x) => x['match_id'] == g['match_id'])
+              .firstOrNull;
+          if (fresh != null && mounted) {
+            return startGame(fresh as Map, retried: true);
+          }
+        }
         setState(() {
           busy = false;
           error = code;

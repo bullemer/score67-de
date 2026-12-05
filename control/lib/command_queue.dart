@@ -214,10 +214,15 @@ class CommandRejected implements Exception {
 ///
 /// * No answer: the command stays at the head and is retried unchanged (same
 ///   ID and revision), so the server never counts it twice.
-/// * Refused: the command is dropped, and nothing else is sent until fresh
-///   state has arrived, because the taps behind it are stamped with that
-///   state's revision. Only one run is ever active; a second sender would
-///   post the same command twice and drop a different one.
+/// * Refused because the game moved on (`state_changed`, e.g. a second scorer
+///   or a clock push came first): a tally tap is not lost. Once fresh state
+///   has arrived it is sent again with the same ID and the new revision. The
+///   server refuses before it records anything, so it cannot count it twice.
+///   If fresh state does not arrive, the tap stays at the head and waits.
+/// * Refused for any other reason (or re-stamped [maxRestamps] times): the
+///   command is dropped, and nothing else is sent until fresh state has
+///   arrived. Only one run is ever active; a second sender would post the
+///   same command twice and drop a different one.
 class CommandPump {
   CommandPump({
     required this.queue,
@@ -235,7 +240,8 @@ class CommandPump {
   final List<Map<String, dynamic>> queue;
   final dynamic Function() revision;
   final Future<Map<String, dynamic>> Function(Map<String, dynamic> item) send;
-  final Future<void> Function() fresh;
+  /// Loads fresh server state; false when it could not be loaded.
+  final Future<bool> Function() fresh;
   final void Function(Map<String, dynamic> item, Map<String, dynamic> result)
   applied;
   final void Function(Map<String, dynamic> item, String code) rejected;
@@ -244,6 +250,8 @@ class CommandPump {
   final void Function() changed;
   final void Function() offline, idle;
   final bool Function() alive;
+
+  static const maxRestamps = 3;
 
   bool sending = false;
   int retryMs = 500;
@@ -266,6 +274,20 @@ class CommandPump {
         try {
           result = await send(item);
         } on CommandRejected catch (e) {
+          if (e.code == 'state_changed' &&
+              restampable(item['action']) &&
+              ((item['restamps'] ?? 0) as int) < maxRestamps) {
+            if (!await fresh()) {
+              // Keep the tap; try again (and fetch state again) later.
+              offline();
+              _retryLater();
+              break;
+            }
+            item['expected_revision'] = null;
+            item['restamps'] = ((item['restamps'] ?? 0) as int) + 1;
+            changed();
+            continue;
+          }
           queue.remove(item);
           rejected(item, e.code);
           await fresh();
@@ -273,8 +295,7 @@ class CommandPump {
         } catch (_) {
           // Unknown outcome: keep the command and retry it unchanged.
           offline();
-          retryTimer = Timer(Duration(milliseconds: retryMs), run);
-          retryMs = (retryMs * 2).clamp(500, 5000);
+          _retryLater();
           break;
         }
         queue.remove(item);
@@ -286,4 +307,15 @@ class CommandPump {
     }
     idle();
   }
+
+  void _retryLater() {
+    retryTimer = Timer(Duration(milliseconds: retryMs), run);
+    retryMs = (retryMs * 2).clamp(500, 5000);
+  }
 }
+
+/// Taps that still mean the same after someone else changed the game: counts,
+/// possession, a player added to an event. Lineup and squad carry whole lists
+/// and would overwrite the other scorer's change, so they are not re-sent.
+bool restampable(String action) =>
+    queueable(action) && action != 'lineup' && action != 'squad';

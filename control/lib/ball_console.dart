@@ -63,7 +63,7 @@ class BallConsoleState extends State<BallConsole> {
   Timer? hintTimer, skipTimer;
 
   /// New player being typed in on the Scoring tab (no dialog).
-  bool adding = false, addBusy = false;
+  bool adding = false;
   final addNumber = TextEditingController(), addName = TextEditingController();
   final addNumberFocus = FocusNode(), addNameFocus = FocusNode();
 
@@ -80,6 +80,18 @@ class BallConsoleState extends State<BallConsole> {
 
   MatchConsole get c => widget.base;
   Map<String, dynamic> get s => c.state;
+
+  /// The answers to "start the period/clock?" hold for one period of one
+  /// game: a new game on this board starts asking again.
+  @override
+  void didUpdateWidget(BallConsole old) {
+    super.didUpdateWidget(old);
+    if (old.base.state['match_id'] != s['match_id']) {
+      stayPeriod = null;
+      stayClock = null;
+      deferred = null;
+    }
+  }
   String t(String key) => c.t(key);
   String? get ball => s['possession'] as String?;
   String get shownTeam => shown ?? ball ?? 'home';
@@ -721,18 +733,22 @@ class BallConsoleState extends State<BallConsole> {
     );
   }
 
+  /// The player is queued at once (also without reception, see
+  /// command_queue.dart) and the row is ready for the next one: a whole team
+  /// is typed in one go. Refused (number taken, ...): the app shows why and
+  /// the typed values come back if the fields are still empty.
   Future<void> addPlayer(String team) async {
     final number = addNumber.text.trim(), name = addName.text.trim();
-    if (addBusy || (number.isEmpty && name.isEmpty)) return;
-    setState(() => addBusy = true);
-    final ok = await widget.onAddPlayer(team, number, name);
-    if (!mounted) return;
-    setState(() => addBusy = false);
-    if (!ok) return; // the reason is shown by the app; the fields stay
+    if (number.isEmpty && name.isEmpty) return;
+    final result = widget.onAddPlayer(team, number, name);
     addNumber.clear();
     addName.clear();
-    // Ready for the next player: a whole team is typed in one go.
     addNumberFocus.requestFocus();
+    if (await result || !mounted) return;
+    if (addNumber.text.isEmpty && addName.text.isEmpty) {
+      addNumber.text = number;
+      addName.text = name;
+    }
   }
 
   /// Number and name typed right here, above the cards: the keyboard covers
@@ -762,7 +778,9 @@ class BallConsoleState extends State<BallConsole> {
               keyboardType: TextInputType.number,
               textInputAction: TextInputAction.next,
               decoration: dense.copyWith(hintText: t('player.number')),
-              onSubmitted: (_) => addNameFocus.requestFocus(),
+              // onEditingComplete, not onSubmitted: "next" would move the
+              // focus a second time on its own.
+              onEditingComplete: addNameFocus.requestFocus,
             ),
           ),
           const SizedBox(width: 6),
@@ -774,7 +792,8 @@ class BallConsoleState extends State<BallConsole> {
               maxLength: 60,
               textInputAction: TextInputAction.done,
               decoration: dense.copyWith(hintText: t('player.name')),
-              onSubmitted: (_) => addPlayer(team),
+              // Keeps the keyboard open ("done" would close it first).
+              onEditingComplete: () => addPlayer(team),
             ),
           ),
           const SizedBox(width: 6),
@@ -783,7 +802,7 @@ class BallConsoleState extends State<BallConsole> {
               minimumSize: const Size(48, 40),
               padding: const EdgeInsets.symmetric(horizontal: 10),
             ),
-            onPressed: addBusy ? null : () => addPlayer(team),
+            onPressed: () => addPlayer(team),
             child: const Icon(Icons.add),
           ),
           IconButton(

@@ -231,6 +231,18 @@ class MatchConsoleState extends State<MatchConsole> {
 
   String t(String key) => widget.t(key);
   Map<String, dynamic> get s => widget.state;
+
+  /// The answers to "start the period/clock?" hold for one period of one
+  /// game: a new game on this board starts asking again.
+  @override
+  void didUpdateWidget(MatchConsole old) {
+    super.didUpdateWidget(old);
+    if (old.state['match_id'] != s['match_id']) {
+      stayPeriod = null;
+      stayClock = null;
+      deferred = null;
+    }
+  }
   bool get football => s['sport'] != 'basketball';
 
   List<ConsoleAction> get actions => football
@@ -567,7 +579,8 @@ class MatchConsoleState extends State<MatchConsole> {
       message: t('possession'),
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
-        onTap: widget.canWrite ? () => widget.onPossession(team) : null,
+        // Possession is queued like a tap: it must not wait for the network.
+        onTap: widget.canTap ? () => widget.onPossession(team) : null,
         child: Container(
           height: 44,
           padding: const EdgeInsets.symmetric(horizontal: 6),

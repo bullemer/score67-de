@@ -10,7 +10,12 @@ import 'package:uuid/uuid.dart';
 class TeamEditor extends StatefulWidget {
   final Map<String, dynamic> state;
   final String Function(String) t;
+
+  /// Players may be saved: also without reception, they are queued.
   final bool enabled;
+
+  /// Saved teams are loaded from the server and need a connection.
+  final bool online;
   final Future<bool> Function(
     String team,
     List<Map<String, dynamic>> players,
@@ -32,6 +37,7 @@ class TeamEditor extends StatefulWidget {
     required this.state,
     required this.t,
     required this.enabled,
+    this.online = true,
     required this.onSave,
     this.api,
     this.onApply,
@@ -426,7 +432,7 @@ class _TeamEditorState extends State<TeamEditor> {
               label: Text(
                 '${saved['name']} (${(saved['players'] as List).length})',
               ),
-              onPressed: widget.enabled
+              onPressed: widget.enabled && widget.online
                   ? () => applyTeam(d, Map<String, dynamic>.from(saved))
                   : null,
               onDeleted: () => deleteTeam(Map<String, dynamic>.from(saved)),

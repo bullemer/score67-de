@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:score67_control/ball_console.dart';
@@ -31,8 +33,14 @@ Map<String, dynamic> game({String? ball, bool clock = true}) => {
 
 void main() {
   late List<String> log;
+  // Set to hold the answer to an added player (no reception, refused, ...).
+  Completer<bool>? addAnswer;
 
-  Future<void> mount(WidgetTester tester, Map<String, dynamic> state) async {
+  Future<void> mount(
+    WidgetTester tester,
+    Map<String, dynamic> state, {
+    bool clockNotStarted = false,
+  }) async {
     tester.view.physicalSize = const Size(844, 390);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -45,7 +53,7 @@ void main() {
           body: BallConsole(
             onAddPlayer: (team, number, name) async {
               log.add('add $team $number $name');
-              return true;
+              return addAnswer == null ? true : addAnswer!.future;
             },
             onAdjustClock: (seconds) => log.add('adjust $seconds'),
             onAdjustScore: (team, delta) => log.add('score $team $delta'),
@@ -64,6 +72,7 @@ void main() {
               onToggleActive: (team, id) => log.add('court $team $id'),
               lineupMax: 5,
               canToggleClock: true,
+              clockNotStarted: clockNotStarted,
               canTap: true,
               canWrite: true,
               connected: true,
@@ -121,6 +130,32 @@ void main() {
     await tester.tap(find.text('11'));
     await tester.pump();
     expect(log.length, 2);
+  });
+
+  testWidgets('"book anyway" holds for one game, not for the next', (
+    tester,
+  ) async {
+    Future<void> basket() async {
+      await tester.tap(find.text('ball.made2'));
+      await tester.pump();
+      await tester.tap(find.text('11'));
+      await tester.pump();
+    }
+
+    final first = game(ball: 'home', clock: false)..['match_id'] = 'm1';
+    await mount(tester, first, clockNotStarted: true);
+    await basket();
+    expect(log, isEmpty);
+    await tester.tap(find.text('console.book_anyway'));
+    await tester.pump();
+    await basket();
+    expect(log, ['2pt home home11', '2pt home home11']);
+    // Next game on the board, same period number: asked again.
+    final next = game(ball: 'home', clock: false)..['match_id'] = 'm2';
+    await mount(tester, next, clockNotStarted: true);
+    await basket();
+    expect(log.length, 2);
+    expect(find.text('console.book_anyway'), findsOneWidget);
   });
 
   testWidgets('giving the ball starts a stopped clock, also to the same team', (
@@ -326,6 +361,41 @@ void main() {
     await tester.tap(find.byIcon(Icons.close));
     await tester.pump();
     expect(find.byKey(const ValueKey('ball-add-number')), findsNothing);
+  });
+
+  testWidgets('without reception players are queued one after the other', (
+    tester,
+  ) async {
+    addAnswer = Completer<bool>();
+    addTearDown(() => addAnswer = null);
+    await mount(tester, game(ball: 'away'));
+    await tester.tap(find.text('ball.add_player'));
+    await tester.pump();
+    final number = find.byKey(const ValueKey('ball-add-number'));
+    final name = find.byKey(const ValueKey('ball-add-name'));
+    String text(Finder f) =>
+        tester.widget<TextField>(f).controller!.text;
+    await tester.enterText(number, '23');
+    // Enter in the number field goes to the name field, nothing is added.
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pump();
+    expect(tester.widget<TextField>(name).focusNode!.hasFocus, isTrue);
+    await tester.enterText(name, 'Kim');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    // The first one is not confirmed yet; the next one can be typed anyway.
+    expect(text(number), '');
+    expect(tester.widget<TextField>(number).focusNode!.hasFocus, isTrue);
+    await tester.enterText(number, '24');
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(log, ['add away 23 Kim', 'add away 24 ']);
+    // Both refused: the first one typed comes back (the fields were empty).
+    addAnswer!.complete(false);
+    await tester.pump();
+    expect([text(number), text(name)], ['23', 'Kim']);
   });
 
   testWidgets('team tab and box score get the full width, without the log', (

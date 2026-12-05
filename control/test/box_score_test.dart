@@ -170,4 +170,34 @@ void main() {
     );
     expect(box.minutes, isFalse, reason: 'no lineup was used');
   });
+
+  test('an own goal counts for the team, not for the opponent who scored it', () {
+    final state = <String, dynamic>{
+      'sport': 'football',
+      'clock': {'enabled': true},
+      'home': {
+        'squad': [p('h', '7')],
+      },
+      'away': {
+        'squad': [p('a', '4')],
+      },
+      'events': [
+        {
+          'id': 1,
+          'type': 'score',
+          'team': 'home',
+          'detail': 'own_goal',
+          'period': 1,
+          'points': 1,
+          'cancelled': false,
+          'player': p('a', '4'),
+        },
+      ],
+    };
+    final home = boxScore(state, 'home', null, 0);
+    expect([for (final r in home.players) r.id], ['h']);
+    expect([home.team.goals, home.total.goals], [1, 1]);
+    final away = boxScore(state, 'away', null, 0);
+    expect([away.players.single.goals, away.total.goals], [0, 0]);
+  });
 }
