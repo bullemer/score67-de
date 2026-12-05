@@ -535,3 +535,42 @@ def test_two_groups_final_with_third_place_of_the_runners_up(system):
     assert third["slots"] == ["2. Gruppe A", "2. Gruppe B"] and final["slots"] == ["1. Gruppe A", "1. Gruppe B"]
     body = {"name": "Cup", "starts_at": int(time.time() * 1000), "teams": [{"name": n} for n in "ABC"]}
     assert client.post("/api/tournaments", json={**body, "knockout": 2, "third_place": True}).json()["error"] == "knockout_format"
+
+
+def test_basketball_tournament_with_eight_periods_of_five_minutes(system):
+    from score67.display_feed import period_label
+    _, client = system
+    t = start(client, sport="basketball", periods=8, minutes=5, break_minutes=3)
+    slug = t["slug"]
+    view = client.get(f"/api/s/{slug}/tournament").json()
+    assert view["settings"]["periods"] == 8 and view["settings"]["minutes"] == 5
+    # 8 × 5 min play + 3 min break between games.
+    starts = [g["scheduled_at"] for g in view["games"]]
+    assert all(b - a == (8 * 5 + 3) * 60 * 1000 for a, b in zip(starts, starts[1:]))
+    match_id = view["games"][0]["match_id"]
+
+    def send(action, data=None):
+        s = client.get(f"/api/s/{slug}/matches/{match_id}/state").json()
+        r = client.post(f"/api/s/{slug}/matches/{match_id}/commands", json={
+            "command_id": str(uuid4()), "expected_revision": s["revision"], "action": action, "data": data or {}})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    send("activate")
+    for period in range(1, 9):
+        s = send("period_start")
+        assert s["period"] == period and s["period_count"] == 8 and s["period_length_min"] == 5
+        assert period_label(s) == f"{period}/8"
+        if period == 8:
+            send("score", {"team": "home", "points": 2})
+        s = send("period_end")
+    # Not tied after the 8th period: the game is over (no overtime).
+    assert s["phase"] == "finished"
+
+
+def test_eight_periods_only_for_basketball_tournaments(system):
+    _, client = system
+    body = {"name": "Cup", "sport": "football", "starts_at": int((time.time() + 3600) * 1000), "periods": 8,
+            "minutes": 5, "teams": [{"name": n} for n in ("A", "B", "C")]}
+    assert client.post("/api/tournaments", json=body).status_code == 422
+    assert client.post("/api/tournaments", json={**body, "sport": "basketball", "periods": 3}).status_code == 422
