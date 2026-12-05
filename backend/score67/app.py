@@ -464,6 +464,7 @@ def release_idle_displays(db, now=None):
                 continue
         d.board_slug = None
         released += 1
+    db.commit()
     return released
 
 

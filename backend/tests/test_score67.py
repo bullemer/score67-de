@@ -1752,7 +1752,6 @@ def test_idle_panels_go_back_to_their_code(system):
         # Running game, recent activity: stays. Quiet for 7 h: released.
         assert release_idle_displays(db, now + 3600) == 0
         assert release_idle_displays(db, now + 7 * 3600) == 1
-        db.commit()
     assert feed()['mode'] == 'idle' and len(feed()['code']) == 6
     # Shown again, then the game ends: released two hours after the final whistle.
     client.put(f'/api/s/{slug}/displays/{reg["display_id"]}', json={})
@@ -1760,7 +1759,6 @@ def test_idle_panels_go_back_to_their_code(system):
     with app.state.sessions() as db:
         assert release_idle_displays(db, time.time() + 3600) == 0
         assert release_idle_displays(db, time.time() + 2.5 * 3600) == 1
-        db.commit()
     assert feed()['mode'] == 'idle'
 
 
