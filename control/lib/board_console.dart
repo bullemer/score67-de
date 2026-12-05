@@ -175,15 +175,44 @@ class BoardConsoleState extends State<BoardConsole> {
 
   // ---------------------------------------------------------------- display
 
-  Widget teamColumn(String team) {
+  /// The team's short name; tapping it edits the team (name, short name,
+  /// colour) like in the classic console.
+  Widget teamName(String team) {
     final name = '${s[team]['short'] ?? ''}'.isNotEmpty
         ? '${s[team]['short']}'
         : '${s[team]['name']}';
+    return Semantics(
+      button: c.canWrite,
+      label: '${t('team.edit')}: $name',
+      excludeSemantics: true,
+      child: GestureDetector(
+        key: ValueKey('board-team-$team'),
+        behavior: HitTestBehavior.opaque,
+        onTap: c.canWrite ? () => c.onEditTeam(team) : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: caption(name)),
+              if (c.canWrite)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: Icon(Icons.edit, size: 13, color: Colors.white38),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget teamColumn(String team) {
     final score = ((s[team]['score'] ?? 0) as num).toInt();
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        caption(name),
+        teamName(team),
         digits(
           score.toString().padLeft(2, '0'),
           teamDigits(team),
@@ -718,49 +747,254 @@ class BoardConsoleState extends State<BoardConsole> {
     ],
   );
 
-  /// Landscape, left half: the display scaled into the height that is left
-  /// after the buzzers and the tab chips (bigger on tablets, a little smaller
-  /// on small phones), or the opened tab in its place.
-  Widget landscapeDisplay(BoxConstraints box) => Padding(
-    padding: const EdgeInsets.only(bottom: 4),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          child: tabOpen
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    topBar(),
-                    Expanded(child: c.tabs[tab!].$2),
-                  ],
-                )
-              : LayoutBuilder(
-                  builder: (context, area) => FittedBox(
-                    key: const ValueKey('board-display-fit'),
-                    child: SizedBox(
-                      // The display is about 290 px high whatever its width:
-                      // a narrower box scaled up fills a tall area (tablet),
-                      // the full width scaled down fits a low one (phone).
-                      width: (area.maxWidth * 290 / math.max(area.maxHeight, 1))
-                          .clamp(math.min(300.0, area.maxWidth), area.maxWidth),
-                      child: display(),
-                    ),
-                  ),
-                ),
-        ),
-        if (!tabOpen)
+  /// Landscape: the tab chips (and the opened tab) replace the display
+  /// while "Mehr" is on.
+  bool more = false;
+
+  /// Landscape, left part: the display scaled to fill the whole height, or
+  /// (with "Mehr") the tab chips and the opened tab in its place.
+  Widget landscapeDisplay() {
+    if (more) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          topBar(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: buzzerRow(),
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final (i, (label, _)) in c.tabs.indexed)
+                  ChoiceChip(
+                    key: ValueKey('board-tab-$i'),
+                    label: Text(label),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    selected: tab == i,
+                    onSelected: (_) =>
+                        setState(() => tab = tab == i ? null : i),
+                  ),
+              ],
+            ),
           ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
-          child: tabChips(),
+          Expanded(
+            child: tabOpen
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: c.tabs[tab!].$2,
+                  )
+                : const SizedBox(),
+          ),
+        ],
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, area) => SizedBox.expand(
+        child: FittedBox(
+          key: const ValueKey('board-display-fit'),
+          child: SizedBox(
+            // The display is about 250 px high whatever its width: a box of
+            // the area's proportions scales to fill it (phone and tablet).
+            width: (area.maxWidth * 250 / math.max(area.maxHeight, 1)).clamp(
+              math.min(300.0, area.maxWidth),
+              math.max(area.maxWidth, 300.0),
+            ),
+            child: display(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Landscape, right part: every game button in a grid whose rows share the
+  /// height, so all fit without scrolling even on a low phone screen.
+  Widget landscapeButtons(double height) {
+    final sc = shot;
+    final startEnabled = c.canToggleClock && !c.running;
+    final pauseEnabled = c.canToggleClock && c.running;
+    final shotEnabled = sc != null && shotEditable;
+    const rows = 5;
+    final cell = (height / rows - 6).clamp(34.0, 130.0);
+    final font = (cell * .4).clamp(13.0, 34.0);
+    Widget b(
+      String label, {
+      required Key key,
+      required Color color,
+      VoidCallback? onPressed,
+      Color foreground = Colors.white,
+      double? size,
+    }) => button(
+      label,
+      key: key,
+      color: color,
+      foreground: foreground,
+      onPressed: onPressed,
+      height: cell,
+      fontSize: size ?? font,
+    );
+    Widget score(String team, int delta) => b(
+      delta > 0 ? '+1' : '−1',
+      key: ValueKey('board-score-${delta > 0 ? 'plus' : 'minus'}-$team'),
+      color: Colors.white,
+      foreground: blue,
+      size: font * 1.2,
+      onPressed: c.canTap && (delta > 0 || this.score(team) > 0)
+          ? () => widget.onAdjustScore(team, delta)
+          : null,
+    );
+    Widget foul(String team, int delta) => b(
+      delta > 0 ? '+F' : '−F',
+      key: ValueKey('board-foul-${delta > 0 ? 'plus' : 'minus'}-$team'),
+      color: blue,
+      onPressed:
+          c.canTap &&
+              foulsCounted &&
+              s['phase'] == 'period_running' &&
+              (delta > 0 || fouls(team) > 0)
+          ? () => widget.onAdjustFoul(team, delta)
+          : null,
+    );
+    Widget possession(String team) => b(
+      team == 'home' ? '◀ ${t('board.home')}' : '${t('board.away')} ▶',
+      key: ValueKey('board-possession-$team'),
+      color: s['possession'] == team ? blue : panel,
+      onPressed: c.canTap ? () => c.onPossession(team) : null,
+    );
+    Widget timeout(String team) => b(
+      '${t('board.timeout')}\n${team == 'home' ? t('board.home') : t('board.away')}',
+      key: ValueKey('board-timeout-$team'),
+      color: team == 'home' ? const Color(0xff9a5a12) : const Color(0xff8e1d4a),
+      size: font * .8,
+      onPressed: c.canTap && clockPhase(s)
+          ? () => c.onAction('timeout', team, null)
+          : null,
+    );
+    Widget reset(int seconds, {double alpha = 1}) => b(
+      'RESET $seconds',
+      key: ValueKey('board-shot-reset-$seconds'),
+      color: red.withValues(alpha: alpha),
+      onPressed: shotEnabled
+          ? () => widget.onShot('shot_reset', {'seconds': seconds})
+          : null,
+    );
+    Widget row(List<(int, Widget)> cells) => Row(
+      children: [for (final (flex, w) in cells) Expanded(flex: flex, child: w)],
+    );
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        row([
+          (1, score('home', 1)),
+          (
+            1,
+            b(
+              c.periodOver ? t('board.end_period') : t('board.start'),
+              key: const ValueKey('board-start'),
+              color: green,
+              onPressed: startEnabled || c.periodOver ? c.onToggleClock : null,
+            ),
+          ),
+          (
+            1,
+            b(
+              t('board.pause'),
+              key: const ValueKey('board-pause'),
+              color: grey,
+              onPressed: pauseEnabled && !c.periodOver ? c.onToggleClock : null,
+            ),
+          ),
+          (1, score('away', 1)),
+        ]),
+        row([
+          (1, score('home', -1)),
+          if (sc == null) ...[
+            (1, possession('home')),
+            (1, possession('away')),
+          ] else if (sc.shortS != sc.fullS) ...[
+            (1, reset(sc.fullS)),
+            (1, reset(sc.shortS, alpha: .85)),
+          ] else
+            (2, reset(sc.fullS)),
+          (1, score('away', -1)),
+        ]),
+        row([
+          (1, foul('home', 1)),
+          (1, foul('home', -1)),
+          (1, foul('away', -1)),
+          (1, foul('away', 1)),
+        ]),
+        row([
+          if (sc != null) (1, possession('home')),
+          (1, timeout('home')),
+          (1, timeout('away')),
+          if (sc != null) (1, possession('away')),
+        ]),
+        row([
+          for (final (sound, label) in [
+            (BuzzerSound.short, t('buzzer.short')),
+            (BuzzerSound.long, t('buzzer.long')),
+            (BuzzerSound.horn, t('buzzer.horn')),
+          ])
+            (
+              1,
+              b(
+                label,
+                key: ValueKey('board-buzzer-${sound.name}'),
+                color: const Color(0xff7e22ce),
+                size: font * .85,
+                onPressed: () => widget.onBuzzer(sound),
+              ),
+            ),
+          (
+            1,
+            b(
+              more ? '✕ ${t('board.more')}' : '${t('board.more')} …',
+              key: const ValueKey('board-more'),
+              color: more ? blue : panel,
+              size: font * .85,
+              onPressed: () => setState(() => more = !more),
+            ),
+          ),
+        ]),
+      ],
+    );
+  }
+
+  /// Landscape: the display (about 55 % of the width) beside the buttons, or
+  /// one of the clock steppers in place of the buttons.
+  Widget landscape(BoxConstraints box) {
+    final steppers = clockDelta != null || shotDelta != null;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(width: box.maxWidth * .55, child: landscapeDisplay()),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: steppers
+                ? LayoutBuilder(
+                    builder: (context, right) => SingleChildScrollView(
+                      key: const ValueKey('board-controls'),
+                      child: clockDelta != null
+                          ? SizedBox(
+                              height: math.max(right.maxHeight, 240),
+                              child: controlArea(buzzers: false, tabs: false),
+                            )
+                          : controlArea(buzzers: false, tabs: false),
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, right) => KeyedSubtree(
+                      key: const ValueKey('board-controls'),
+                      child: landscapeButtons(right.maxHeight),
+                    ),
+                  ),
+          ),
         ),
       ],
-    ),
-  );
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -768,25 +1002,7 @@ class BoardConsoleState extends State<BoardConsole> {
     child: SafeArea(
       child: LayoutBuilder(
         builder: (context, box) {
-          if (box.maxWidth > box.maxHeight) {
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, half) => landscapeDisplay(half),
-                  ),
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    key: const ValueKey('board-controls'),
-                    padding: const EdgeInsets.all(4),
-                    child: controlArea(buzzers: false, tabs: false),
-                  ),
-                ),
-              ],
-            );
-          }
+          if (box.maxWidth > box.maxHeight) return landscape(box);
           return SingleChildScrollView(
             key: const ValueKey('board-controls'),
             child: Column(

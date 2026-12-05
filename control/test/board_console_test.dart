@@ -97,7 +97,7 @@ void main() {
               onSubstitutions: (_) {},
               onAction: (action, team, player) => log.add('$action $team'),
               onPossession: (team) => log.add('possession $team'),
-              onEditTeam: (_) {},
+              onEditTeam: (team) => log.add('edit_team $team'),
               onEditPlayer: (_, _) {},
               onScoreTap: (_) {},
               tabs: const [
@@ -241,11 +241,15 @@ void main() {
   });
 
   for (final size in const [
+    Size(780, 300),
+    Size(740, 280),
+    Size(800, 340),
+    Size(915, 360),
     Size(844, 390),
-    Size(740, 360),
     Size(1180, 820),
     Size(390, 844),
     Size(360, 740),
+    Size(412, 800),
   ]) {
     testWidgets('layout ${size.width.toInt()}x${size.height.toInt()}', (
       tester,
@@ -253,19 +257,86 @@ void main() {
       await mount(tester, game(), size: size);
       expect(tester.takeException(), isNull);
       if (size.width > size.height) {
-        // Landscape: buzzers and tabs sit under the display, no scrolling.
-        for (final key in ['board-buzzer-horn', 'board-tab-1', 'board-shot']) {
+        // Landscape: every game button fits on screen, no scrolling; the
+        // display takes the left part at full height.
+        for (final key in [
+          'board-score-plus-home',
+          'board-score-minus-away',
+          'board-start',
+          'board-pause',
+          'board-shot-reset-24',
+          'board-shot-reset-14',
+          'board-foul-plus-home',
+          'board-foul-minus-away',
+          'board-possession-home',
+          'board-possession-away',
+          'board-timeout-home',
+          'board-timeout-away',
+          'board-buzzer-horn',
+          'board-more',
+        ]) {
           final box = tester.getRect(find.byKey(ValueKey(key)));
           expect(box.bottom, lessThanOrEqualTo(size.height), reason: key);
-          expect(box.right, lessThanOrEqualTo(size.width / 2), reason: key);
+          expect(box.right, lessThanOrEqualTo(size.width), reason: key);
+          expect(box.left, greaterThanOrEqualTo(size.width * .5), reason: key);
+          expect(box.height, greaterThanOrEqualTo(34), reason: key);
         }
+        final display = tester.getRect(
+          find.byKey(const ValueKey('board-display-fit')),
+        );
+        expect(display.right, lessThanOrEqualTo(size.width * .56));
+        // The scaled display fills its part in one direction (contain).
+        final shown = tester.getRect(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('board-display-fit')),
+                matching: find.byType(SizedBox),
+              )
+              .first,
+        );
+        expect(
+          shown.height >= display.height * .97 ||
+              shown.width >= display.width * .97,
+          isTrue,
+          reason: 'display $shown in $display',
+        );
+        expect(display.height, greaterThanOrEqualTo(size.height * .95));
+        // "Mehr" shows the tabs in place of the display.
+        await tester.tap(find.byKey(const ValueKey('board-more')));
+        await tester.pump();
         await tester.tap(find.byKey(const ValueKey('board-tab-1')));
         await tester.pump();
         expect(find.text('settings-content'), findsOneWidget);
         expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const ValueKey('board-more')));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('board-display-fit')), findsOneWidget);
       }
     });
   }
+
+  for (final (name, size) in [
+    ('portrait', const Size(390, 844)),
+    ('landscape', const Size(780, 300)),
+  ]) {
+    testWidgets('$name: tapping a team name edits the team', (tester) async {
+      await mount(tester, game(), size: size);
+      await tap(tester, 'board-team-away');
+      expect(log, ['edit_team away']);
+    });
+  }
+
+  testWidgets('landscape without shot clock: possession in row two', (
+    tester,
+  ) async {
+    await mount(tester, game(shot: null), size: const Size(780, 300));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('board-shot-reset-24')), findsNothing);
+    for (final key in ['board-possession-home', 'board-timeout-away']) {
+      final box = tester.getRect(find.byKey(ValueKey(key)));
+      expect(box.bottom, lessThanOrEqualTo(300), reason: key);
+    }
+  });
 
   test('3x3 defaults to 12 seconds', () {
     final config = ShotClockConfig.defaults('3x3', enabled: true);
