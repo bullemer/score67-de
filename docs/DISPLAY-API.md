@@ -97,6 +97,7 @@ The same `device_key` again returns a **new token** (the old one stops working) 
 - `period`: short ASCII label made by the server — `Q1`–`Q4` (4 periods), `H1`/`H2` (halves), `5/8` (other formats), `OT1` (overtime), empty before kickoff.
 - `clock.ms` is the value shown at `server_now`: basketball counts **down** the period, football counts **up** across halves (2nd half starts at 45:00 for 2 × 45). While `running`, the device adds/subtracts its own elapsed time since the message arrived; no NTP needed. `{"visible": false}` before kickoff or without time keeping.
 - `fouls`: basketball team fouls when the game counts team fouls, else `null`; `red_cards` for football.
+- `msg` (optional): a message shown instead of the score for `msg.ms` (text, charts, tables); see DISPLAY-FIRMWARE.md "Nachrichten und Grafiken". `kind: "table"` (tournament standings and schedule as paged tables) goes only to panels reporting firmware 0.2.9 or newer; older ones get the same content as `kind: "text"` (scrolling).
 
 ### Status (device → server)
 

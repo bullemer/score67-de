@@ -97,12 +97,26 @@ Im Spiel kann der Feed ein Feld `msg` tragen. Solange es gilt, zeichnet die Tafe
 - `kind: "text"`: `text` ist schon bereinigt (Großbuchstaben, Umlaute ausgeschrieben, nur Zeichen der 3×5-Schrift). Schrift doppelt (6×10, 8 px je Zeichen, 8 Zeichen auf 64 px). Ohne Bild: passt der Text in 1–2 Zeilen à 8 Zeichen, steht er mittig, sonst läuft er (24 px/s). Mit Bild: 12×12-Bild oben mittig, Text darunter (1 Zeile oder Lauftext). Nur Bild: doppelt groß. `icon`: heart, star, basketball, football, trophy, flame. `effect`: static, blink (500 ms an/aus), rainbow (Farbe je Zeichen wandert).
 - `kind: "periods"`: `periods` = [[heim, gast], …] Punkte je Periode, dazu `home`/`guest` mit `short`, `color` – Balkenpaare je Periode, Nummer darunter.
 - `kind: "lead"`: `lead` = 62 Werte (Führung Heim, negativ = Gast) – Säulen nach oben/unten von einer Mittellinie.
+- `kind: "table"` (ab Firmware 0.2.9, Turnier → „Auf der LED-Tafel zeigen“): Tabelle oder Spielplan als **seitenweise Tabelle** statt Lauftext.
+
+  ```json
+  "msg": {"id": "…", "kind": "table", "page_ms": 5000, "ms": 40000,
+          "cols": [{"label": "#", "w": 2, "align": "r", "prio": 0, "color": "dim"}, …],
+          "sections": [{"title": "GRUPPE A", "rows": [["1", "RUD", "4", "+12", "10"], …]},
+                       {"title": "SPIELPLAN", "start": 5, "rows": [["6", "RUD-LEB", ["-:-", "dim"]], …]}]}
+  ```
+
+  - Zeile 1 (y 1): Titel des Abschnitts (orange) links, rechts „Seite/Seiten“ (grau), wenn es mehr als eine Seite gibt. Auf 64 px hohen Tafeln (64×64, 128×64, 2×2) in y 8 die Spaltenköpfe (grau), Zeilen ab y 14; auf 64×32 Zeilen ab y 8, ohne Köpfe. Eine Zeile = 6 px (3×5-Schrift + 1): 4 Zeilen auf 64×32, 8 auf 64 px Höhe.
+  - Spalten: `w` Zeichen breit, `align` l/r, `color` text, dim, score, running, stopped, red. Es kommen so viele Spalten, wie in die Breite passen – zuerst die mit der kleinsten `prio`, dann in Tabellenreihenfolge, mindestens 3 px Abstand; der übrige Platz wird auf die Abstände verteilt. Tabelle auf 64 px: Platz, Team, Spiele, Siege, Punkte; auf 128 px dazu U/N und Tor-/Korbdifferenz. Spielplan auf 64 px: Spiel, Ergebnis (offene Spiele: grau `-:-`, laufende: grün); auf 128 px dazu Nr./Runde.
+  - Eine Zelle ist Text oder `[text, farbe]`. Jeder Abschnitt (Gruppe) hat eigene Seiten; die Seite wechselt alle `page_ms` ohne Laufen. `start` (Spielplan): mit der Seite dieser Zeile beginnen (das zuletzt gespielte und die nächsten Spiele).
+  - Grenzen (Server kürzt): 8 Spalten, 6 Abschnitte, 48 Zeilen, 7 Zeichen je Zelle, Titel 12 Zeichen. Der Feed bleibt unter 8 KB.
+  - Ältere Firmware (vor 0.2.9) bekommt statt der Tabelle den bisherigen Lauftext (`kind: "text"`); der Server entscheidet nach der gemeldeten Firmware-Version.
 
 Senden: Konsole → Tab **LED** (`POST /api/s/<code>/led/message`, Stopp per `DELETE`). Bilder, Schrift und Layout: `static/led.mjs` (Referenz, Tests in `tests/led.test.mjs`).
 
 ### Panelgrößen
 
-Das Layout ist pro Panelgröße in der Firmware festgelegt; der Server schickt nur Daten, nie Pixel. Die Tafel meldet ihre Größe im Status (`{"panel": "64x32", …}`). Für eine weitere Größe (z. B. 128×64 aus 2×2 Panels) kommen ein eigenes Layout in `led.mjs` und der Firmware dazu – Feed und App bleiben gleich.
+Das Layout ist pro Panelgröße in der Firmware festgelegt; der Server schickt nur Daten, nie Pixel. Tabellen (`kind: "table"`) nutzen die ganze Fläche (64×32, 64×64, 128×64); alles andere zeichnet 64×32, auf 64 px hohen Tafeln mittig oder im eigenen großen Layout. Die Tafel meldet ihre Größe im Status (`{"panel": "64x32", …}`). Für eine weitere Größe (z. B. 128×64 aus 2×2 Panels) kommen ein eigenes Layout in `led.mjs` und der Firmware dazu – Feed und App bleiben gleich.
 
 ### Uhr
 

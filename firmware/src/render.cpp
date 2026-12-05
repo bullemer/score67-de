@@ -247,7 +247,97 @@ static void renderLogo(Canvas &c, bool bram) {
 }
 void renderPolonia(Canvas &c) { renderLogo(c, false); }
 
+// Tables (standings, schedule): a port of renderTable() in led.mjs.
+namespace {
+constexpr int TABLE_ROW = 6;
+const uint32_t TABLE_COLORS[] = {COLOR_TEXT, COLOR_DIM, COLOR_SCORE, COLOR_RUNNING, COLOR_STOPPED, COLOR_RED};
+
+// The first n characters (code points) of s.
+void clip(const char *s, int n, char *out, int size) {
+  int i = 0, chars = 0;
+  while (s[i] && i < size - 1) {
+    if (((unsigned char)s[i] & 0xC0) != 0x80) { if (chars == n) break; chars++; }
+    out[i] = s[i]; i++;
+  }
+  out[i] = 0;
+}
+
+void tableCell(Canvas &c, const char *value, const FeedTableCol &col, int x, int y, uint32_t color) {
+  char shown[TABLE_CELL + 1];
+  clip(value, col.w, shown, sizeof shown);
+  text(c, shown, col.right ? x + col.w * 4 - 1 - textWidth(shown) : x, y, color);
+}
+
+void renderTable(Canvas &c, const FeedMessage &m, long sinceMs) {
+  const FeedTable &t = feedTable();
+  const int width = c.width(), height = c.height();
+  const int top = height >= 64 ? 14 : 8;
+  int perPage = (height - top + 1) / TABLE_ROW;
+  if (perPage < 1) perPage = 1;
+  // Pages: each section on its own pages; begin with the page of a section's start row.
+  int pageSection[TABLE_ROWS + TABLE_SECTIONS], pageRow[TABLE_ROWS + TABLE_SECTIONS], pages = 0, first = -1;
+  for (int si = 0; si < t.sectionCount; si++) {
+    const FeedTableSection &sec = t.sections[si];
+    int count = (sec.count + perPage - 1) / perPage;
+    if (count < 1) count = 1;
+    if (first < 0 && sec.start) first = pages + sec.start / perPage;
+    for (int p = 0; p < count; p++) { pageSection[pages] = si; pageRow[pages] = p * perPage; pages++; }
+  }
+  if (!pages || !t.colCount) return;
+  if (first < 0) first = 0;
+  const long pageMs = t.pageMs > 0 ? t.pageMs : 5000;
+  const int page = (int)((first + sinceMs / pageMs) % pages);
+  const FeedTableSection &sec = t.sections[pageSection[page]];
+  int room = width - 2;
+  if (pages > 1) {
+    char indicator[12];
+    snprintf(indicator, sizeof indicator, "%d/%d", page + 1, pages);
+    text(c, indicator, width - 1 - textWidth(indicator), 1, COLOR_DIM);
+    room -= textWidth(indicator) + 3;
+  }
+  char title[sizeof sec.title];
+  clip(sec.title, (room + 1) / 4, title, sizeof title);
+  text(c, title, 1, 1, COLOR_SCORE);
+  // Columns: lowest priority number first while they fit, then in table order;
+  // the space left over is shared out between the gaps (tableColumns in led.mjs).
+  int order[TABLE_COLS], chosen[TABLE_COLS], xs[TABLE_COLS], n = 0, used = -3;
+  for (int i = 0; i < t.colCount; i++) order[i] = i;
+  for (int i = 1; i < t.colCount; i++)
+    for (int j = i; j > 0 && t.cols[order[j]].prio < t.cols[order[j - 1]].prio; j--) {
+      int tmp = order[j]; order[j] = order[j - 1]; order[j - 1] = tmp;
+    }
+  for (int k = 0; k < t.colCount; k++) {
+    int w = t.cols[order[k]].w * 4 - 1;
+    if (used + 3 + w <= width - 2) { chosen[n++] = order[k]; used += 3 + w; }
+  }
+  for (int i = 1; i < n; i++)
+    for (int j = i; j > 0 && chosen[j] < chosen[j - 1]; j--) { int tmp = chosen[j]; chosen[j] = chosen[j - 1]; chosen[j - 1] = tmp; }
+  const int freeSpace = width - 2 - used;
+  const int extra = n > 1 ? freeSpace / (n - 1) : 0, rest = n > 1 ? freeSpace % (n - 1) : 0;
+  for (int k = 0, x = 1; k < n; k++) {
+    xs[k] = x;
+    x += t.cols[chosen[k]].w * 4 - 1 + 3 + extra + (k < rest ? 1 : 0);
+  }
+  if (top > 8)
+    for (int k = 0; k < n; k++) tableCell(c, t.cols[chosen[k]].label, t.cols[chosen[k]], xs[k], 8, COLOR_DIM);
+  for (int r = 0; r < perPage; r++) {
+    const int row = pageRow[page] + r;
+    if (row >= sec.count) break;
+    for (int k = 0; k < n; k++) {
+      const int i = chosen[k], cell = sec.first + row;
+      const uint8_t own = t.cellColor[cell][i];
+      tableCell(c, t.cells[cell][i], t.cols[i], xs[k], top + r * TABLE_ROW, TABLE_COLORS[own ? own - 1 : t.cols[i].color]);
+    }
+  }
+  (void)m;
+}
+}  // namespace
+
 void renderFeed(Canvas &c, const Feed &feed, long sinceMs) {
+  if (feed.valid && !strcmp(feed.mode, "game") && feed.msg.present && !strcmp(feed.msg.kind, "table") &&
+      sinceMs < feed.msg.ms) {
+    renderTable(c, feed.msg, sinceMs); return;
+  }
   if (feed.valid && !strcmp(feed.mode, "game") && feed.msg.present &&
       (!strcmp(feed.msg.kind, "polonia") || !strcmp(feed.msg.kind, "bram")) && sinceMs < feed.msg.ms) {
     renderLogo(c, !strcmp(feed.msg.kind, "bram")); return;

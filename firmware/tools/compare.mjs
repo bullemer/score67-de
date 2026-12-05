@@ -41,14 +41,35 @@ const cases = {
   msg_periods_many: [game({msg: {kind: 'periods', periods: Array.from({length: 10}, (_, i) => [i * 2, 20 - i]), home, guest, ms: 9000}}), 0],
   msg_lead: [game({msg: {kind: 'lead', lead: Array.from({length: 62}, (_, i) => Math.round(8 * Math.sin(i / 9) - i / 10)), home, guest, ms: 9000}}), 0],
 };
+// Tables (standings, schedule) on every panel size: [feed, sinceMs, width, height].
+const col = (label, w, align, prio, color = 'text') => ({label, w, align, prio, color});
+const standings = {kind: 'table', page_ms: 5000, ms: 60000,
+  cols: [col('#', 2, 'r', 0, 'dim'), col('TEAM', 3, 'l', 0), col('SP', 2, 'r', 2, 'dim'), col('S', 2, 'r', 4), col('U', 2, 'r', 4),
+    col('N', 2, 'r', 4), col('+/-', 4, 'r', 3), col('PKT', 3, 'r', 1, 'score')],
+  sections: [
+    {title: 'GRUPPE A', rows: [['1', 'RUD', '4', '3', '1', '0', '+12', '10'], ['2', 'SAN', '4', '2', '1', '1', '+3', '7'], ['3', 'CAN', '4', '1', '1', '2', '-2', '4'],
+      ['4', 'GLU', '4', '1', '0', '3', '-5', '3'], ['5', 'LEB', '4', '0', '1', '3', '-8', '1']]},
+    {title: 'GRUPPE B', rows: [['1', 'KÖL', '2', '2', '0', '0', '+4', '6'], ['2', 'HSV', '2', '0', '0', '2', '-4', '0']]}]};
+const schedule = {kind: 'table', page_ms: 4000, ms: 60000,
+  cols: [col('NR', 3, 'l', 2, 'dim'), col('SPIEL', 7, 'l', 0), col('ERG', 6, 'r', 1, 'score')],
+  sections: [{title: 'SPIELPLAN', start: 5, rows: Array.from({length: 12}, (_, i) => [
+    i < 10 ? String(i + 1) : ['HF1', 'FIN'][i - 10], `T${i}A-T${i}B`, i < 5 ? `${i * 7}:${20 - i}` : i === 5 ? ['8:6', 'running'] : ['-:-', 'dim']])}]};
+for (const [w, h] of [[64, 32], [64, 64], [128, 64]]) {
+  for (const t of [0, 5200, 12000]) cases[`table_standings_${w}x${h}_${t}`] = [game({msg: standings}), t, w, h];
+  for (const t of [0, 4100, 30000]) cases[`table_schedule_${w}x${h}_${t}`] = [game({msg: schedule}), t, w, h];
+}
+cases.table_one_page = [game({msg: {...standings, sections: [{title: 'TABELLE', rows: standings.sections[1].rows}]}}), 0, 64, 32];
+cases.table_expired = [game({msg: {...standings, ms: 1000}}), 1500, 64, 32];
+
 let failed = 0;
-for (const [name, [feed, sinceMs]] of Object.entries(cases)) {
+for (const [name, [feed, sinceMs, width = 64, height = 32]] of Object.entries(cases)) {
   const file = join(dir, `${name}.json`);
   writeFileSync(file, JSON.stringify(feed));
-  const expected = render(feed, sinceMs, {lang: feed.lang || 'de'}).pixels;
-  const actual = JSON.parse(execFileSync(program, [file, String(sinceMs)]).toString());
+  const expected = render(feed, sinceMs, {lang: feed.lang || 'de', width, height}).pixels;
+  const actual = JSON.parse(execFileSync(program, [file, String(sinceMs), String(width), String(height)]).toString());
   const diffs = [];
-  for (let i = 0; i < expected.length; i++) if ((expected[i] || null) !== (actual[i] || null)) diffs.push(`(${i % 64},${Math.floor(i / 64)}) js=${expected[i]} fw=${actual[i]}`);
+  if (expected.length !== actual.length) diffs.push(`size js=${expected.length} fw=${actual.length}`);
+  for (let i = 0; i < expected.length; i++) if ((expected[i] || null) !== (actual[i] || null)) diffs.push(`(${i % width},${Math.floor(i / width)}) js=${expected[i]} fw=${actual[i]}`);
   if (diffs.length) { failed++; console.log(`FAIL ${name}: ${diffs.length} pixels differ, e.g. ${diffs.slice(0, 4).join('; ')}`); }
   else console.log(`ok   ${name}`);
 }
