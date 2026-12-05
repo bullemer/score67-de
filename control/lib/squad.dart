@@ -250,7 +250,9 @@ class _SquadDialogState extends State<SquadDialog> {
                       focusNode: row.focus,
                       autofocus: rows.indexOf(row) == 0,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => addRow(row),
+                      // onEditingComplete, not onSubmitted: "next" would move
+                      // the focus on its own as well as to the next row.
+                      onEditingComplete: () => addRow(row),
                       onChanged: (_) => numberChanged(),
                       maxLength: 3,
                       keyboardType: TextInputType.number,
@@ -266,7 +268,7 @@ class _SquadDialogState extends State<SquadDialog> {
                     child: TextField(
                       controller: row.name,
                       textInputAction: TextInputAction.next,
-                      onSubmitted: (_) => addRow(row),
+                      onEditingComplete: () => addRow(row),
                       maxLength: 60,
                       decoration: InputDecoration(
                         labelText: t('player.name'),

@@ -155,7 +155,10 @@ String playerLabelOf(Map p) {
     final type = '${e['type']}';
     if (type.endsWith('_correction')) continue;
     final player = e['player'] as Map?;
-    final r = player == null ? teamRow : row(player);
+    // An own goal counts for this team, but the player named is an opponent:
+    // it goes to the team row (totals still match the score), never to him.
+    final ownGoal = type == 'score' && e['detail'] == 'own_goal';
+    final r = player == null || ownGoal ? teamRow : row(player);
     switch (type) {
       case 'score':
         final points = (e['points'] as num).toInt();

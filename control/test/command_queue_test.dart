@@ -219,9 +219,10 @@ void main() {
     late int revision;
     late Future<Map<String, dynamic>> Function(Map<String, dynamic>) send;
     late CommandPump pump;
-    Map<String, dynamic> tap(String id) => {
+    late bool freshOk;
+    Map<String, dynamic> tap(String id, [String action = 'score']) => {
       'command_id': id,
-      'action': 'score',
+      'action': action,
     };
 
     setUp(() {
@@ -229,6 +230,7 @@ void main() {
       sent = [];
       log = [];
       revision = 7;
+      freshOk = true;
       pump = CommandPump(
         queue: queue,
         revision: () => revision,
@@ -240,8 +242,13 @@ void main() {
         fresh: () async {
           await Future<void>.delayed(const Duration(milliseconds: 5));
           unawaited(pump.run());
+          if (!freshOk) {
+            log.add('no state');
+            return false;
+          }
           revision = 9;
           log.add('fresh');
+          return true;
         },
         applied: (item, result) {
           revision++;
@@ -261,7 +268,7 @@ void main() {
       () async {
         send = (item) async {
           await Future<void>.delayed(const Duration(milliseconds: 2));
-          if (item['command_id'] == 'x') throw CommandRejected('state_changed');
+          if (item['command_id'] == 'x') throw CommandRejected('not_allowed');
           return {};
         };
         queue.addAll([tap('x'), tap('y'), tap('z'), tap('w')]);
@@ -269,11 +276,62 @@ void main() {
         unawaited(pump.run());
         await Future<void>.delayed(const Duration(milliseconds: 60));
         expect(sent, ['x@7', 'y@9', 'z@10', 'w@11']);
-        expect(log, ['no x state_changed', 'fresh', 'ok y', 'ok z', 'ok w']);
+        expect(log, ['no x not_allowed', 'fresh', 'ok y', 'ok z', 'ok w']);
         expect(queue, isEmpty);
         expect(pump.sending, isFalse);
       },
     );
+
+    test(
+      'a tap overtaken by another scorer is sent again with the new revision',
+      () async {
+        var first = true;
+        send = (item) async {
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          if (item['command_id'] == 'x' && first) {
+            first = false;
+            throw CommandRejected('state_changed');
+          }
+          return {};
+        };
+        queue.addAll([tap('x'), tap('y')]);
+        unawaited(pump.run());
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(sent, ['x@7', 'x@9', 'y@10']);
+        expect(log, ['fresh', 'ok x', 'ok y']);
+        expect(queue, isEmpty);
+      },
+    );
+
+    test('without fresh state the overtaken tap stays and waits', () async {
+      send = (item) async => throw CommandRejected('state_changed');
+      freshOk = false;
+      pump.retryMs = 10000;
+      queue.add(tap('x'));
+      await pump.run();
+      pump.retryTimer?.cancel();
+      expect(queue.single['command_id'], 'x');
+      expect(log, ['no state', 'offline']);
+    });
+
+    test('a tap that keeps being overtaken is given up after 3 tries', () async {
+      send = (item) async => throw CommandRejected('state_changed');
+      queue.add(tap('x'));
+      await pump.run();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(sent.length, CommandPump.maxRestamps + 1);
+      expect(log.where((l) => l.startsWith('no x')), ['no x state_changed']);
+      expect(queue, isEmpty);
+    });
+
+    test('an overtaken lineup is not re-sent over the other change', () async {
+      send = (item) async => throw CommandRejected('state_changed');
+      queue.add(tap('l', 'lineup'));
+      await pump.run();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(sent, ['l@7']);
+      expect(log.first, 'no l state_changed');
+    });
 
     test('no answer: the same command is retried unchanged', () async {
       var failures = 2;
