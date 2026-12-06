@@ -36,6 +36,9 @@ class BoardConsole extends StatefulWidget {
 
   /// Sounds a buzzer on this phone.
   final void Function(BuzzerSound sound) onBuzzer;
+
+  /// Tap on the period number: ends the period (asks first); null = not now.
+  final VoidCallback? onEndPeriod;
   const BoardConsole({
     super.key,
     required this.base,
@@ -45,6 +48,7 @@ class BoardConsole extends StatefulWidget {
     required this.onAdjustFoul,
     required this.onShot,
     required this.onBuzzer,
+    this.onEndPeriod,
   });
 
   @override
@@ -333,12 +337,20 @@ class BoardConsoleState extends State<BoardConsole> {
                 ),
               ),
               Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    caption(t('board.period'), color: Colors.white70),
-                    digits('${s['period'] ?? 0}', digitFallback, size: 40),
-                  ],
+                child: Tooltip(
+                  message: widget.onEndPeriod == null ? '' : t('period_end'),
+                  child: InkWell(
+                    key: const ValueKey('board-period'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: widget.onEndPeriod,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        caption(t('board.period'), color: Colors.white70),
+                        digits('${s['period'] ?? 0}', digitFallback, size: 40),
+                      ],
+                    ),
+                  ),
                 ),
               ),
               Expanded(
