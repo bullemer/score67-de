@@ -2945,6 +2945,13 @@ class _Score67State extends State<Score67> {
           }
         },
         onShot: (action, data) => command(action, data),
+        onEndPeriod:
+            canWrite &&
+                (phase == 'period_running' ||
+                    (finalBreak &&
+                        state['home']['score'] != state['away']['score']))
+            ? endPeriodAsked
+            : null,
         onBuzzer: (sound) {
           unlockBuzzer();
           playBuzzer(sound);
@@ -2993,6 +3000,70 @@ class _Score67State extends State<Score67> {
     } else if (await confirmFinal()) {
       await command('game_end');
     }
+  }
+
+  /// Scoreboard view: a tap on the period number ends the period after a
+  /// question. The last period with a leader (and the break after it) ends
+  /// the match: the final result dialog asks then instead.
+  Future<void> endPeriodAsked() async {
+    final period = state['period'] as int, count = state['period_count'] as int;
+    final tied = state['home']['score'] == state['away']['score'];
+    if (state['phase'] != 'period_running' || (period >= count && !tied)) {
+      return endPeriod();
+    }
+    final name = periodName(period);
+    final clockOn = state['clock']['enabled'] == true;
+    final left = clockOn
+        ? (periodLengthMs - elapsed()).clamp(0, periodLengthMs)
+        : 0;
+    final ok = await showDialog<bool>(
+      context: navigator.currentContext!,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('end-period-dialog'),
+        title: Text(t('board.end_period_q').replaceAll('{period}', name)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${state['home']['name']}  ${state['home']['score']} : ${state['away']['score']}  ${state['away']['name']}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+            ),
+            if (clockOn && left > 0) ...[
+              const SizedBox(height: 10),
+              Text(
+                t(
+                  basketballClockRunning
+                      ? 'board.end_period_running'
+                      : 'board.end_period_left',
+                ).replaceAll('{time}', mmss(left)),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('end-period-cancel'),
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(t('cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('end-period-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(t('board.end_period_yes').replaceAll('{period}', name)),
+          ),
+        ],
+      ),
+    );
+    // The state may have moved on while the question was open.
+    if (ok != true ||
+        !mounted ||
+        state['phase'] != 'period_running' ||
+        state['period'] != period) {
+      return;
+    }
+    await endPeriod();
   }
 
   /// Extra time per half: 15 min after 2 × 45, about a third of a youth half.

@@ -49,6 +49,7 @@ void main() {
     Size size = const Size(400, 860),
     int gameLeftMs = 540000,
     bool periodOver = false,
+    VoidCallback? onEndPeriod,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -67,6 +68,7 @@ void main() {
             onAdjustFoul: (team, delta) => log.add('foul $team $delta'),
             onShot: (action, data) => log.add('$action ${data['seconds']}'),
             onBuzzer: (sound) => log.add('buzzer ${sound.name}'),
+            onEndPeriod: onEndPeriod,
             base: MatchConsole(
               state: state,
               t: (key) => key,
@@ -342,5 +344,31 @@ void main() {
     final config = ShotClockConfig.defaults('3x3', enabled: true);
     expect(config.toJson(), {'enabled': true, 'full_s': 12, 'short_s': 12});
     expect(const ShotClockConfig().toJson(), isNull);
+  });
+
+  for (final (name, size) in [
+    ('portrait', const Size(400, 860)),
+    ('landscape', const Size(900, 420)),
+  ]) {
+    testWidgets('$name: tapping the period number ends the period', (
+      tester,
+    ) async {
+      await mount(
+        tester,
+        game(running: true),
+        size: size,
+        onEndPeriod: () => log.add('end_period'),
+      );
+      await tap(tester, 'board-period');
+      expect(log, ['end_period']);
+    });
+  }
+
+  testWidgets('period number does nothing when ending is not possible', (
+    tester,
+  ) async {
+    await mount(tester, game());
+    await tap(tester, 'board-period');
+    expect(log, isEmpty);
   });
 }
