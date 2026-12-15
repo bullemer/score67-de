@@ -605,6 +605,12 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
 
     app = FastAPI(title="Score67", version=RELEASE["version"], lifespan=lifespan)
     app.state.send_mail = mail.send
+    # Public information pages only. Do not load analytics in games, overlays,
+    # account flows, forum threads or the Flutter controller.
+    analytics_id = os.getenv("SCORE67_ANALYTICS_ID", "G-7HYFZFDH21")
+    if not re.fullmatch(r"(?:G|GTM)-[A-Z0-9]+", analytics_id):
+        analytics_id = ""
+    analytics_pages = {"/", "/about", "/features", "/impressum", "/datenschutz", *guides.GUIDES}
     templates = Jinja2Templates(directory=ROOT / "backend/score67/templates")
     templates.env.globals["release_label"] = RELEASE["label"]
     templates.env.globals["public_origin"] = os.getenv("PUBLIC_ORIGIN", "")
@@ -2702,6 +2708,8 @@ def create_app(db_url=None, secure_cookies=None, *, single_active_board=True):
         language = language or seo.language(request)
         words = seo.words(language)
         context = {"request": request, "lang": language, "index": index, **(context or {})}
+        if analytics_id and request.url.path in analytics_pages:
+            context["analytics_id"] = analytics_id
         key = context.get("page")
         if key and not context.get("og") and words.get(f"seo.{key}.title"):
             context["og"] = {"title": words[f"seo.{key}.title"], "description": words.get(f"seo.{key}.description"),

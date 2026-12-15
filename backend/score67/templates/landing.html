@@ -30,5 +30,5 @@
 <section class="landing-guides"><h2 data-i18n="landing.guides">Anleitungen &amp; Ratgeber</h2><nav class="guide-list">{% include "_guide_links.html" %}</nav></section>
 <section class="landing-seo"><h2 data-i18n="landing.seo.title"></h2><p data-i18n="landing.seo.text"></p><p data-i18n="landing.seo.text2"></p></section>
 <p class="dev-note"><span data-i18n="landing.dev"></span> <a href="https://navisense.de" target="_blank" rel="noopener">Navisense</a> · navisense.de</p></main>
-<footer class="version-footer site-footer"><nav class="site-guides">{% include "_guide_links.html" %}</nav><span>{% include "_legal_links.html" %}</span> · <span class="version-footer" data-version="{{ release_version }}" data-built="{{ release_built_at }}">{{ release_label }}</span></footer>
+<footer class="version-footer site-footer"><nav class="site-guides">{% include "_guide_links.html" %}</nav><span>{% include "_legal_links.html" %}</span> · <span class="version-footer" data-version="{{ release_version }}" data-built="{{ release_built_at }}">{{ release_label }}</span>{% if analytics_id %}{% include "_analytics.html" %}{% endif %}</footer>
 <script type="module" src="/static/site.mjs?v={{ release_built_at | urlencode }}"></script></body></html>

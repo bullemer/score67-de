@@ -79,3 +79,10 @@ a.forum-post:hover,a.forum-post:focus-visible{border-color:#b6f36e}
 .shot-grid img{display:block;width:100%;height:auto;background:#0b1018}
 .shot-grid figcaption{padding:12px 14px 14px;font-size:15px;line-height:1.45;color:#b5c2d4}
 .shot-grid figcaption strong{display:block;color:#f7fafc;font-size:16px;margin-bottom:2px}
+
+#analytics-settings{color:#b5c2d4;background:none;border:0;text-decoration:underline;font:inherit;cursor:pointer;padding:4px}
+#analytics-choice{position:fixed;z-index:100;bottom:1rem;left:1rem;width:min(27rem,100% - 2rem);max-height:85vh;overflow:auto;background:#151e2a;color:#f7fafc;border:1px solid #42536a;box-shadow:0 6px 32px #0006;text-align:left;border-radius:16px;padding:18px;font:16px/1.45 Arial,sans-serif}
+#analytics-choice p{margin:8px 0 16px}
+#analytics-choice a{color:#b6f36e}
+#analytics-choice div{display:flex;flex-wrap:wrap;gap:10px}
+#analytics-choice button{flex:1;background:#b6f36e;color:#101927;border:0;border-radius:10px;min-height:44px;font:inherit;font-weight:bold;cursor:pointer;padding:8px}

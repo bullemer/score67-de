@@ -19,5 +19,5 @@
 <h2>Verbraucherstreitbeilegung</h2>
 <p>Wir sind nicht bereit und nicht verpflichtet, an Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle teilzunehmen.</p>
 <p class="legal-meta"><a href="/datenschutz">Datenschutzerklärung</a> · Stand: {{ legal.as_of }}</p></main>
-<footer class="version-footer site-footer">{% include "_legal_links.html" %}</footer>
+<footer class="version-footer site-footer">{% include "_legal_links.html" %}{% if analytics_id %}{% include "_analytics.html" %}{% endif %}</footer>
 <script type="module" src="/static/site.mjs"></script></body></html>

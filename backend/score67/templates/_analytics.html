@@ -1,0 +1,13 @@
+{% set en = lang == 'en' %}
+<button id="analytics-settings" hidden>{{ 'Analytics settings' if en else 'Analyse-Einstellungen' }}</button>
+<aside id="analytics-choice" aria-labelledby="analytics-heading" hidden>
+  <strong id="analytics-heading">{{ 'Optional website analytics' if en else 'Freiwillige Webanalyse' }}</strong>
+  <p>{% if en %}May we use Google Analytics cookies to measure visits to our information pages? You can change your choice in the footer.
+  <a href="/datenschutz">Privacy policy (German)</a>{% else %}Dürfen wir mit Google Analytics und Cookies die Besuche unserer Infoseiten messen? Du kannst deine Wahl unten auf der Seite ändern.
+  <a href="/datenschutz">Datenschutz</a>{% endif %}</p>
+  <div>
+    <button value="no">{{ 'Decline' if en else 'Ablehnen' }}</button>
+    <button value="yes">{{ 'Allow' if en else 'Zustimmen' }}</button>
+  </div>
+</aside>
+<script defer src="/static/analytics.js" data-tag="{{ analytics_id }}" data-path="{{ request.url.path }}"></script>
