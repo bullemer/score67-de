@@ -806,8 +806,8 @@
   "view.classic": "Classic",
   "view.ball": "Ball console",
   "view.board": "Scoreboard",
-  "view.default": "Default view",
-  "view.default.note": "Basketball opens with this view on this device. Switch any time in the ☰ menu.",
+  "view.default": "Controller view",
+  "view.default.note": "Your last selection applies to all basketball games in this browser. You can also change it in the ☰ menu.",
   "board.press_start": "Press start",
   "board.paused": "Paused",
   "board.period_over": "Period over",
@@ -1035,5 +1035,5 @@
   "view.short.classic": "Classic",
   "view.short.ball": "Ball",
   "view.short.board": "Scoreboard",
-  "view.default_hint": "Set the default in Settings → Default view"
+  "view.default_hint": "Your selection is saved in this browser."
 }

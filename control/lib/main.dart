@@ -180,30 +180,31 @@ class _Score67State extends State<Score67> {
   final ballKey = GlobalKey<BallConsoleState>();
   final boardKey = GlobalKey<BoardConsoleState>();
 
-  /// Basketball has three consoles ([ConsoleView]): classic (the default),
-  /// ball console and scoreboard. The default is chosen in the settings tab
-  /// and kept per browser; the ☰ menu switches the view for the moment.
-  ConsoleView defaultView = savedConsoleView();
-  late ConsoleView consoleView = defaultView;
+  // Settings, the drawer and the portrait shortcut all select the same view.
+  final viewPreference = ConsoleViewPreference(
+    read: (key) => web.window.localStorage.getItem(key),
+    write: (key, value) => web.window.localStorage.setItem(key, value),
+  );
+  ConsoleView get consoleView => viewPreference.view;
   bool get classicConsole => consoleView == ConsoleView.classic;
-
-  /// The scoreboard view ("Anzeigetafel") works in portrait and landscape.
   bool get boardView => basketball && consoleView == ConsoleView.board;
-  static ConsoleView savedConsoleView() {
-    try {
-      return consoleViewFrom(web.window.localStorage.getItem(consoleViewKey));
-    } catch (_) {
-      return ConsoleView.classic;
-    }
+
+  void selectConsoleView(ConsoleView view) {
+    setState(() => viewPreference.select(view));
+    followOrientation();
   }
 
-  void setDefaultView(ConsoleView view) {
-    setState(() => defaultView = consoleView = view);
-    followOrientation();
-    try {
-      web.window.localStorage.setItem(consoleViewKey, view.name);
-    } catch (_) {}
-  }
+  // A cached controller can resume without initState after browser Back.
+  // Refresh on return, never switch the controls under a scorer mid-tap.
+  late final restoreView = ((web.Event _) {
+    if (!mounted || web.document.visibilityState != 'visible') return;
+    final previous = consoleView;
+    viewPreference.restore();
+    if (previous != consoleView && basketball) {
+      setState(() {});
+      followOrientation();
+    }
+  }).toJS;
 
   /// The scoreboard view may be held upright: release a landscape lock from
   /// another console; the other consoles lock again on the next tap.
@@ -390,6 +391,8 @@ class _Score67State extends State<Score67> {
       'pagehide',
       ((web.Event _) => teamFlush()).toJS,
     );
+    web.window.addEventListener('pageshow', restoreView);
+    web.document.addEventListener('visibilitychange', restoreView);
     initialize();
   }
 
@@ -730,7 +733,7 @@ class _Score67State extends State<Score67> {
           // The scoreboard view works upright: no need to turn the phone.
           action(
             t('view.board_upright'),
-            () => setState(() => consoleView = ConsoleView.board),
+            () => selectConsoleView(ConsoleView.board),
           ),
         ],
       ],
@@ -4503,8 +4506,8 @@ class _Score67State extends State<Score67> {
                   ChoiceChip(
                     key: ValueKey('default-view-${view.name}'),
                     label: Text(t('view.${view.name}')),
-                    selected: defaultView == view,
-                    onSelected: (_) => setDefaultView(view),
+                    selected: consoleView == view,
+                    onSelected: (_) => selectConsoleView(view),
                   ),
               ],
             ),
@@ -4914,10 +4917,7 @@ class _Score67State extends State<Score67> {
       case 'tournament_new':
         navigate('/tournament/new');
       case 'view':
-        setState(
-          () => consoleView = ConsoleView.values.byName(choice.split(':')[1]),
-        );
-        followOrientation();
+        selectConsoleView(ConsoleView.values.byName(choice.split(':')[1]));
       case 'teams':
         setState(() => teamsOpen = true);
       case 'fullscreen':
@@ -5298,6 +5298,8 @@ class _Score67State extends State<Score67> {
 
   @override
   void dispose() {
+    web.window.removeEventListener('pageshow', restoreView);
+    web.document.removeEventListener('visibilitychange', restoreView);
     refreshTimer?.cancel();
     renderTimer?.cancel();
     reconnectTimer?.cancel();

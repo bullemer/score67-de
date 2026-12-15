@@ -806,8 +806,8 @@
   "view.classic": "Klassisch",
   "view.ball": "Ball-Konsole",
   "view.board": "Anzeigetafel",
-  "view.default": "Standardansicht",
-  "view.default.note": "Mit dieser Ansicht öffnet sich Basketball auf diesem Gerät. Im ☰ Menü lässt sie sich jederzeit wechseln.",
+  "view.default": "Controller-Ansicht",
+  "view.default.note": "Die zuletzt gewählte Ansicht gilt für alle Basketballspiele in diesem Browser. Du kannst sie auch im ☰ Menü ändern.",
   "board.press_start": "Start drücken",
   "board.paused": "Pause",
   "board.period_over": "Periode vorbei",
@@ -1035,5 +1035,5 @@
   "view.short.classic": "Klassisch",
   "view.short.ball": "Ball",
   "view.short.board": "Anzeigetafel",
-  "view.default_hint": "Standard festlegen: Einstellungen → Standardansicht"
+  "view.default_hint": "Deine Auswahl wird in diesem Browser gespeichert."
 }
