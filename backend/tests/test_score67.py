@@ -2592,3 +2592,25 @@ def test_saved_team_is_edited_and_renamed_by_id(system):
     assert client.post("/api/teams", json={**body, "id": "nope"}).status_code == 404
     stranger = TestClient(client.app)
     assert stranger.post("/api/teams", json={**body, "id": other["id"], "name": "Mine now"}).status_code == 404
+
+
+@pytest.mark.parametrize("tag", ["G-TEST123456", "GTM-TEST123"])
+def test_opt_in_analytics_only_on_information_pages(system, monkeypatch, tag):
+    from score67.guides import GUIDES
+
+    _, client = system
+    assert 'data-tag="G-7HYFZFDH21"' in client.get('/').text
+    slug = create(client)['slug']
+    monkeypatch.setenv('SCORE67_ANALYTICS_ID', tag)
+    with TestClient(create_app(os.environ['DATABASE_URL'], secure_cookies=False)) as site:
+        for path in ['/', '/features', '/about', '/impressum', '/datenschutz', *GUIDES]:
+            text = site.get(path + '?lang=en').text
+            assert text.count('data-tag="' + tag + '"') == 1, path
+            assert 'googletagmanager.com' not in text
+            assert 'Analytics settings' in text
+        assert 'Analyse-Einstellungen' in site.get('/?lang=de').text
+        assert 'Google Analytics 4' in site.get('/datenschutz').text
+        for path in ['/live', '/forum', '/update', f'/s/{slug}', f'/s/{slug}/overlay', f'/s/{slug}/led']:
+            response = site.get(path)
+            assert response.status_code == 200
+            assert 'analytics.js' not in response.text and tag not in response.text

@@ -3,7 +3,7 @@
 <title>Datenschutz · Score67</title>{% include "_og.html" %}<link rel="stylesheet" href="/static/display.css"><link rel="stylesheet" href="/static/site.css"></head>
 <body class="site-page legal-page">{% include "_site_header.html" %}
 <main><h1>Datenschutzerklärung</h1>
-<p>Score67 ist ein Live-Scoreboard für Fußball und Basketball. Du kannst es ohne Konto nutzen. Wir verwenden <strong>keine Werbung, keine Analyse- oder Tracking-Werkzeuge und keine eingebetteten Social-Media-Plugins</strong>. Hier steht, welche Daten trotzdem anfallen, wozu und wie lange.</p>
+<p>Score67 ist ein Live-Scoreboard für Fußball und Basketball. Du kannst es ohne Konto nutzen. Wir verwenden <strong>keine Werbung und keine eingebetteten Social-Media-Plugins</strong>. Hier steht, welche Daten trotzdem anfallen, wozu und wie lange.</p>
 
 <h2>1. Verantwortlicher</h2>
 {% include "_operator.html" %}
@@ -20,7 +20,12 @@
 <p>Speicherdauer: Abgebrochene oder nie gestartete Spiele wandern automatisch in den Papierkorb; nach 30 Tagen sind sie endgültig gesperrt und nicht mehr abrufbar. Beendete Spiele bleiben gespeichert, bis du sie löschst. Auf Wunsch löschen wir die Daten eines Scoreboards vollständig – eine E-Mail an {{ legal.email }} genügt. Datenbank-Sicherungen werden nach 14 Tagen gelöscht.</p>
 
 <h2>4. Cookies und Speicher im Browser</h2>
-<p>Score67 setzt nur technisch notwendige Cookies, für die keine Einwilligung nötig ist (§ 25 Abs. 2 Nr. 2 TDDDG):</p>
+{% if analytics_id %}
+<p><strong>Freiwillige Webanalyse.</strong> Wenn du zustimmst, messen wir mit Google Analytics 4 (Google Ireland Limited) die Nutzung unserer öffentlichen Informationsseiten. Der Google-Tag wird erst nach deiner Einwilligung geladen. Auf Spielseiten, in der Steuerung, in Overlays und im Forum laden wir ihn nicht.</p>
+<p>Google verarbeitet dabei Informationen über Seitenaufrufe, Browser, Gerät, Herkunft des Besuchs und deine IP-Adresse. Daten können in den USA verarbeitet werden. Wir deaktivieren personalisierte Werbung. <a href="https://policies.google.com/technologies/partner-sites?hl=de">Informationen von Google zur Datenverarbeitung</a>.</p>
+<p>Wir speichern deine Entscheidung bis zu 180 Tage im lokalen Browserspeicher. Bei Zustimmung kann Google Cookies zur Wiedererkennung setzen (<code>_ga</code> und <code>_ga_…</code>, bis zu 180 Tage). Unter „Analyse-Einstellungen“ unten kannst du deine Einwilligung mit „Ablehnen“ jederzeit für die Zukunft widerrufen. Dabei werden die Analyse-Cookies in diesem Browser gelöscht.</p>
+{% endif %}
+<p>Score67 setzt folgende technisch notwendige Cookies, für die keine Einwilligung nötig ist (§ 25 Abs. 2 Nr. 2 TDDDG):</p>
 <ul>
 <li><code>score67_&lt;Code&gt;</code> – merkt sich, dass dieses Gerät ein Scoreboard steuern darf (nach PIN-Eingabe), 180 Tage.</li>
 <li><code>score67_account</code> – nur nach E-Mail-Anmeldung oder einem Forenbeitrag: hält dich angemeldet, 180 Tage.</li>
@@ -47,5 +52,5 @@
 <p>Eine Pflicht, Daten bereitzustellen, besteht nicht; ohne E-Mail-Adresse kannst du lediglich die Anmeldung und das Forum nicht nutzen. Automatisierte Entscheidungen oder Profiling finden nicht statt.</p>
 
 <p class="legal-meta"><a href="/impressum">Impressum</a> · Stand: {{ legal.as_of }}</p></main>
-<footer class="version-footer site-footer">{% include "_legal_links.html" %}</footer>
+<footer class="version-footer site-footer">{% include "_legal_links.html" %}{% if analytics_id %}{% include "_analytics.html" %}{% endif %}</footer>
 <script type="module" src="/static/site.mjs"></script></body></html>
